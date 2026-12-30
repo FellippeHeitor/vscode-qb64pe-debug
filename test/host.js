@@ -1,5 +1,7 @@
 // Runs inside VS Code: debugs the sample through the real extension.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
 
@@ -13,6 +15,7 @@ exports.run = async () => {
     const extension = vscode.extensions.getExtension('fellippeheitor.qb64pe-debug');
     for (let i = 0; i < 100 && !extension.isActive; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.ok(extension.isActive);
+    assert.equal(document.languageId, 'qb64');
 
     // help while typing a call, for the program's own procedures and QB64's
     const help = async (line, column) => {
@@ -29,6 +32,9 @@ exports.run = async () => {
             'vscode.executeInlineValueProvider', document.uri, new vscode.Range(0, 0, 40, 0), { frameId: 1, stoppedLocation: stopped });
         return values.map(({ range, text }) => `${range.start.line + 1}: ${text}`);
     };
+
+    await autoCase();
+    await vscode.window.showTextDocument(document);
 
     const messages = [];
     let wake = () => undefined;
@@ -88,3 +94,74 @@ exports.run = async () => {
     assert.equal((await next('exited')).exitCode, 0);
     console.log('VS CODE HOST TEST PASSED');
 };
+
+/** Keywords are corrected in the lines the user changes, and in no others. */
+async function autoCase() {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-'));
+    const file = path.join(folder, 'case.bas');
+    const original = 'print 1\nprint 2\nprint 3\nprint 4\n';
+    fs.writeFileSync(file, original);
+    const document = await vscode.workspace.openTextDocument(file);
+    const editor = await vscode.window.showTextDocument(document);
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
+    const type = async (text) => {
+        for (const letter of text) await vscode.commands.executeCommand('type', { text: letter });
+        await vscode.commands.executeCommand('hideSuggestWidget');
+        await pause();
+    };
+    const move = async (line, character = 99) => {
+        const position = document.validatePosition(new vscode.Position(line, character));
+        editor.selection = new vscode.Selection(position, position);
+        await pause();
+    };
+    const lines = () => document.getText().split('\n').slice(0, -1);
+
+    // looking around changes nothing
+    for (const line of [1, 2, 0]) await move(line);
+    assert.equal(document.getText(), original);
+    // Enter, and a line left with the arrows
+    await type('\nif x then cls');
+    assert.deepEqual(lines(), ['print 1', 'if x then cls', 'print 2', 'print 3', 'print 4']);
+    await type('\n');
+    assert.deepEqual(lines(), ['print 1', 'If x Then Cls', '', 'print 2', 'print 3', 'print 4']);
+    await type('end');
+    await move(4);
+    assert.deepEqual(lines(), ['print 1', 'If x Then Cls', 'End', 'print 2', 'print 3', 'print 4']);
+    // a correction that is undone stays undone
+    await vscode.commands.executeCommand('undo');
+    const undone = document.getText();
+    await move(0);
+    await move(4);
+    assert.equal(document.getText(), undone);
+    assert.ok(!/End/.test(undone));
+    // a change made by another program, with the file open
+    await document.save();
+    fs.writeFileSync(file, 'cls\nprint 5\nprint 6\n');
+    for (let i = 0; i < 100 && !/5/.test(document.getText()); i++) await pause();
+    await move(1);
+    await move(0);
+    assert.equal(document.getText(), 'cls\nprint 5\nprint 6\n');
+    // the whole file, on request only
+    const configuration = vscode.workspace.getConfiguration();
+    await configuration.update('editor.formatOnSave', true, vscode.ConfigurationTarget.Global);
+    await move(0);
+    await type(' ');
+    await document.save();
+    assert.equal(document.getText(), 'cls \nprint 5\nprint 6\n');
+    await configuration.update('editor.formatOnSave', undefined, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand('editor.action.formatDocument');
+    assert.equal(document.getText(), 'Cls \nPrint 5\nPrint 6\n');
+    await configuration.update('qb64pe-debug.keywordCase', 'UPPERCASE', vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand('editor.action.formatDocument');
+    assert.equal(document.getText(), 'CLS \nPRINT 5\nPRINT 6\n');
+    await configuration.update('qb64pe-debug.keywordCase', undefined, vscode.ConfigurationTarget.Global);
+    // turned off
+    await configuration.update('qb64pe-debug.correctKeywords', false, vscode.ConfigurationTarget.Global);
+    await move(0);
+    await type(': beep\n');
+    assert.equal(lines()[0], 'CLS : beep');
+    await configuration.update('qb64pe-debug.correctKeywords', undefined, vscode.ConfigurationTarget.Global);
+    await document.save();
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    fs.rmSync(folder, { recursive: true });
+}

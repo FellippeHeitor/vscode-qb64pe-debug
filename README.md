@@ -18,6 +18,10 @@ To find out where a value changes, right-click it in the Variables view and choo
 
 While editing, typing a call shows its parameters and highlights the current one: for the program's own SUBs and FUNCTIONs, those in its `$INCLUDE` files and `DECLARE LIBRARY` blocks, and QB64's own commands. Ctrl+Shift+Space (Cmd+Shift+Space on a Mac) shows them again.
 
+`.bas`, `.bi` and `.bm` files open as QB64, with its own colors. To keep them in another language, use VS Code's `files.associations` setting; debugging and the rest work there too, as long as it's Visual Basic.
+
+Keywords are corrected as in the QB64pe IDE, `print left$(a$, 2)` to `Print Left$(a$, 2)`, when the cursor leaves a line you changed. Other lines stay as they are; Format Document corrects the whole file. Choose `CamelCase`, `UPPERCASE` or `lowercase` with `qb64pe-debug.keywordCase`, or turn it off with `qb64pe-debug.correctKeywords`. Format on save is off for QB64 unless you turn it on for `[qb64]`.
+
 ## Limits
 
 - Of the procedures in the call stack, only the paused one's own variables can be read. The main module's can always be.
@@ -28,10 +32,11 @@ While editing, typing a call shows its parameters and highlights the current one
 - Next to the code, whole arrays and TYPEs aren't shown, only their elements and members. Values are the current ones, not those from when each line ran.
 - While editing an `$INCLUDE` file, only the procedures in it and in the files it includes are known, not those of the program that includes it.
 - A few commands have no parameter help because QB64pe has no syntax reference for them, such as `INPUT`, `SWAP` and `_MEMPUT`. It's left out for `PRINT` on purpose.
+- With `$NOPREFIX`, commands written without their underscore aren't colored or corrected.
 - Text goes to the integrated terminal for programs with `$CONSOLE`; see `console` in launch.json to change that.
 
 ## Develop
 
 `npm install`, then F5 in VS Code opens a window on `sample/`. `npm test` needs a compiler: set `QB64PE`, or it uses `~/git/QB64pe/qb64pe_symbols`. The tests compile one program at a time because builds share the compiler's temporary folder.
 
-`src/protocol.ts` is the `$DEBUG` client, `src/inspector.ts` finds and reads variables using the compiler's symbol file, `src/session.ts` is the debug adapter (free of VS Code imports), `src/launcher.ts` the small process that starts programs inside a terminal. `src/editor.ts` is the part that works while editing and next to the code, on top of `src/inlineValues.ts`, `src/signatures.ts`, `src/declarations.ts` and `src/template.ts`. `src/builtins.ts` is generated from QB64pe's source: run `node scripts/builtins.mjs [QB64pe folder]` to update it.
+`src/protocol.ts` is the `$DEBUG` client, `src/inspector.ts` finds and reads variables using the compiler's symbol file, `src/session.ts` is the debug adapter (free of VS Code imports), `src/launcher.ts` the small process that starts programs inside a terminal. `src/editor.ts` is the part that works while editing and next to the code, with `src/autoCase.ts`, on top of `src/keywordCase.ts`, `src/inlineValues.ts`, `src/signatures.ts`, `src/declarations.ts` and `src/template.ts`. `src/builtins.ts` is generated from QB64pe's source: run `node scripts/builtins.mjs [QB64pe folder]` to update it. `syntaxes/qb64.tmLanguage.json` and `src/keywords.ts` are too: `node scripts/grammar.mjs [QB64pe folder]`.

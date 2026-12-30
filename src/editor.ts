@@ -9,7 +9,7 @@ import { findHelp, textBefore } from './signatures.ts';
 /** Longer values are cut, to leave room for the others in the line. */
 const MAX_VALUE = 40;
 
-// VS Code takes .bas files for Visual Basic, which has other files that aren't QB64
+// by name too, for .bas files set to be another language, such as Visual Basic
 const FILES: vscode.DocumentSelector = [
     { pattern: '**/*.{[bB][aA][sS],[bB][iI],[bB][mM]}' },
     ...['qb64', 'QB64', 'qb64pe', 'QB64PE'].map((language) => ({ language })),

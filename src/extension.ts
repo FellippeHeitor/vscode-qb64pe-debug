@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { registerAutoCase } from './autoCase.ts';
 import { registerEditorFeatures } from './editor.ts';
 import { QB64Session } from './session.ts';
 
@@ -10,6 +11,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const launcher = path.join(context.extensionPath, 'dist', 'launcher.js');
     context.subscriptions.push(
         ...registerEditorFeatures(TYPE),
+        ...registerAutoCase(),
         vscode.debug.registerDebugConfigurationProvider(TYPE, { resolveDebugConfiguration, resolveDebugConfigurationWithSubstitutedVariables }),
         vscode.debug.registerDebugConfigurationProvider(
             TYPE,

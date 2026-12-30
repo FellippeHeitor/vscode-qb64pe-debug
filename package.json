@@ -10,7 +10,8 @@
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Debuggers"
+    "Debuggers",
+    "Programming Languages"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -23,6 +24,28 @@
     "onLanguage:QB64PE"
   ],
   "contributes": {
+    "languages": [
+      {
+        "id": "qb64",
+        "aliases": [
+          "QB64",
+          "QB64pe"
+        ],
+        "extensions": [
+          ".bas",
+          ".bi",
+          ".bm"
+        ],
+        "configuration": "./syntaxes/language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "qb64",
+        "scopeName": "source.qb64",
+        "path": "./syntaxes/qb64.tmLanguage.json"
+      }
+    ],
     "breakpoints": [
       {
         "language": "vb"
@@ -40,6 +63,11 @@
         "language": "QB64PE"
       }
     ],
+    "configurationDefaults": {
+      "[qb64]": {
+        "editor.formatOnSave": false
+      }
+    },
     "configuration": {
       "title": "QB64pe Debugger",
       "properties": {
@@ -48,6 +76,23 @@
           "default": "",
           "scope": "machine-overridable",
           "markdownDescription": "Path of the QB64pe compiler (`qb64pe`, or `qb64pe.exe` on Windows)."
+        },
+        "qb64pe-debug.keywordCase": {
+          "type": "string",
+          "enum": [
+            "CamelCase",
+            "UPPERCASE",
+            "lowercase"
+          ],
+          "default": "CamelCase",
+          "scope": "language-overridable",
+          "markdownDescription": "How keywords are written when corrected, by `#qb64pe-debug.correctKeywords#` or by Format Document."
+        },
+        "qb64pe-debug.correctKeywords": {
+          "type": "boolean",
+          "default": true,
+          "scope": "language-overridable",
+          "description": "Correct the case of the keywords in a line you changed when the cursor leaves it."
         }
       }
     },
@@ -168,6 +213,8 @@
     "@types/node": "^22.20.8",
     "@types/vscode": "1.90",
     "esbuild": "^0.28.2",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
   }
 }
