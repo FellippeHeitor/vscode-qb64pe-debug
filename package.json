@@ -65,6 +65,7 @@
     ],
     "configurationDefaults": {
       "[qb64]": {
+        "editor.defaultFormatter": "fellippeheitor.qb64pe-debug",
         "editor.formatOnSave": false
       }
     },
@@ -86,13 +87,25 @@
           ],
           "default": "CamelCase",
           "scope": "language-overridable",
-          "markdownDescription": "How keywords are written when corrected, by `#qb64pe-debug.correctKeywords#` or by Format Document."
+          "markdownDescription": "How keywords are written when corrected, while typing or by Format Document."
         },
-        "qb64pe-debug.correctKeywords": {
+        "qb64pe-debug.correctWhileTyping": {
           "type": "boolean",
           "default": true,
           "scope": "language-overridable",
-          "description": "Correct the case of the keywords in a line you changed when the cursor leaves it."
+          "description": "Correct a line you changed when the cursor leaves it: its keywords, names and spaces. Format Document does the same for the whole file."
+        },
+        "qb64pe-debug.correctSpacing": {
+          "type": "boolean",
+          "default": true,
+          "scope": "language-overridable",
+          "markdownDescription": "Also correct the spaces between words, `x=4` to `x = 4`."
+        },
+        "qb64pe-debug.correctNames": {
+          "type": "boolean",
+          "default": true,
+          "scope": "language-overridable",
+          "description": "Also write the names of variables, constants, TYPEs, SUBs and FUNCTIONs as they were declared."
         }
       }
     },

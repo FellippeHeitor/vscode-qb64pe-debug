@@ -83,7 +83,7 @@ function provideSignatureHelp(document: vscode.TextDocument, position: vscode.Po
 const files = new Map<string, { modified: number; text: string }>();
 
 /** An $INCLUDE file, with the changes not saved yet if it's open. */
-function readFile(file: string): string | undefined {
+export function readFile(file: string): string | undefined {
     const open = vscode.workspace.textDocuments.find((document) => document.uri.scheme === 'file' && document.fileName === file);
     if (open) return open.getText();
     try {

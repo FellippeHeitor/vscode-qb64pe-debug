@@ -1,4 +1,4 @@
-// Runs inside VS Code: debugs the sample through the real extension.
+// Runs inside VS Code: debugs a program through the real extension.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -6,7 +6,9 @@ const path = require('node:path');
 const vscode = require('vscode');
 
 exports.run = async () => {
-    const file = path.join(__dirname, '../sample/demo.bas');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-'));
+    const file = path.join(folder, 'host.bas');
+    fs.copyFileSync(path.join(__dirname, 'programs/host.bas'), file);
     const document = await vscode.workspace.openTextDocument(file);
     await vscode.window.showTextDocument(document);
     vscode.debug.addBreakpoints([new vscode.SourceBreakpoint(new vscode.Location(document.uri, new vscode.Position(13, 0)))]);
@@ -33,7 +35,7 @@ exports.run = async () => {
         return values.map(({ range, text }) => `${range.start.line + 1}: ${text}`);
     };
 
-    await autoCase();
+    await autoFormat();
     await vscode.window.showTextDocument(document);
 
     const messages = [];
@@ -92,11 +94,12 @@ exports.run = async () => {
     assert.deepEqual(element.map(({ text }) => text), ['i = 4', 'total = 10']);
     await vscode.commands.executeCommand('workbench.action.debug.continue');
     assert.equal((await next('exited')).exitCode, 0);
+    fs.rmSync(folder, { recursive: true });
     console.log('VS CODE HOST TEST PASSED');
 };
 
-/** Keywords are corrected in the lines the user changes, and in no others. */
-async function autoCase() {
+/** The lines the user changes are corrected, and no others. */
+async function autoFormat() {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-'));
     const file = path.join(folder, 'case.bas');
     const original = 'print 1\nprint 2\nprint 3\nprint 4\n';
@@ -105,6 +108,8 @@ async function autoCase() {
     const editor = await vscode.window.showTextDocument(document);
     const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
     const type = async (text) => {
+        // typing goes to whatever has the focus
+        await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
         for (const letter of text) await vscode.commands.executeCommand('type', { text: letter });
         await vscode.commands.executeCommand('hideSuggestWidget');
         await pause();
@@ -149,6 +154,9 @@ async function autoCase() {
     await document.save();
     assert.equal(document.getText(), 'cls \nprint 5\nprint 6\n');
     await configuration.update('editor.formatOnSave', undefined, vscode.ConfigurationTarget.Global);
+    // even if another extension is the formatter for everything
+    await configuration.update('editor.defaultFormatter', 'esbenp.prettier-vscode', vscode.ConfigurationTarget.Global);
+    assert.equal(vscode.workspace.getConfiguration('editor', document).get('defaultFormatter'), 'fellippeheitor.qb64pe-debug');
     await vscode.commands.executeCommand('editor.action.formatDocument');
     assert.equal(document.getText(), 'Cls \nPrint 5\nPrint 6\n');
     await configuration.update('qb64pe-debug.keywordCase', 'UPPERCASE', vscode.ConfigurationTarget.Global);
@@ -156,11 +164,15 @@ async function autoCase() {
     assert.equal(document.getText(), 'CLS \nPRINT 5\nPRINT 6\n');
     await configuration.update('qb64pe-debug.keywordCase', undefined, vscode.ConfigurationTarget.Global);
     // turned off
-    await configuration.update('qb64pe-debug.correctKeywords', false, vscode.ConfigurationTarget.Global);
+    await configuration.update('qb64pe-debug.correctWhileTyping', false, vscode.ConfigurationTarget.Global);
     await move(0);
     await type(': beep\n');
     assert.equal(lines()[0], 'CLS : beep');
-    await configuration.update('qb64pe-debug.correctKeywords', undefined, vscode.ConfigurationTarget.Global);
+    await configuration.update('qb64pe-debug.correctWhileTyping', undefined, vscode.ConfigurationTarget.Global);
+    // spaces, ? and names, all at once
+    await move(document.lineCount - 1);
+    await type('dim Total as long\nTOTAL=4:?total\n');
+    assert.deepEqual(lines().slice(-2), ['Dim Total As Long', 'Total = 4: Print Total']);
     await document.save();
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     fs.rmSync(folder, { recursive: true });

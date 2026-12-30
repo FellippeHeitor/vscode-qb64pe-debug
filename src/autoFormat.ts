@@ -1,11 +1,14 @@
-// Corrects the keywords of a line once the cursor leaves it, and of a whole file with Format Document.
+// Corrects the keywords, names and spaces of a line once the cursor leaves it, and of a whole file with Format Document.
 
 import * as vscode from 'vscode';
-import { findCorrections, type Style } from './keywordCase.ts';
+import { readFile } from './editor.ts';
+import { findCorrections, type Style } from './format.ts';
+import { ProgramNames } from './names.ts';
 
+const SETTINGS = 'qb64pe-debug';
 const LANGUAGES = ['qb64', 'QB64', 'qb64pe', 'QB64PE'];
 
-export function registerAutoCase(): vscode.Disposable[] {
+export function registerAutoFormat(): vscode.Disposable[] {
     /** Lines changed by the user and not corrected yet. */
     const changed = new WeakMap<vscode.TextDocument, Set<number>>();
 
@@ -13,12 +16,12 @@ export function registerAutoCase(): vscode.Disposable[] {
         const { document } = editor;
         const lines = changed.get(document);
         if (!lines?.size) return;
-        if (!vscode.workspace.getConfiguration('qb64pe-debug', document).get('correctKeywords')) return lines.clear();
+        if (!vscode.workspace.getConfiguration(SETTINGS, document).get('correctWhileTyping')) return lines.clear();
         const inUse = new Set(editor.selections.map(({ active }) => active.line));
         const ready = [...lines].filter((line) => !inUse.has(line));
         if (ready.length === 0) return;
         ready.forEach((line) => lines.delete(line));
-        const edits = ready.flatMap((line) => corrections(document, line, line));
+        const edits = corrections(document, ready.map((line) => [line, line]));
         if (edits.length === 0) return;
         // part of the same step as the typing, to be undone with it
         const options = { undoStopBefore: false, undoStopAfter: false };
@@ -32,10 +35,10 @@ export function registerAutoCase(): vscode.Disposable[] {
 
     return [
         vscode.languages.registerDocumentFormattingEditProvider(LANGUAGES, {
-            provideDocumentFormattingEdits: (document) => corrections(document, 0, document.lineCount - 1),
+            provideDocumentFormattingEdits: (document) => corrections(document, [[0, document.lineCount - 1]]),
         }),
         vscode.languages.registerDocumentRangeFormattingEditProvider(LANGUAGES, {
-            provideDocumentRangeFormattingEdits: (document, range) => corrections(document, range.start.line, range.end.line),
+            provideDocumentRangeFormattingEdits: (document, range) => corrections(document, [[range.start.line, range.end.line]]),
         }),
         vscode.workspace.onDidChangeTextDocument(({ document, contentChanges, reason }) => {
             if (contentChanges.length === 0 || !LANGUAGES.includes(document.languageId)) return;
@@ -80,10 +83,16 @@ function moveLines(
     return moved;
 }
 
-function corrections(document: vscode.TextDocument, first: number, last: number): vscode.TextEdit[] {
-    const style = vscode.workspace.getConfiguration('qb64pe-debug', document).get<Style>('keywordCase', 'CamelCase');
-    const lines = document.getText().split(/\r\n|\r|\n/);
-    return findCorrections(lines, first, last, style).map(({ line, start, end, text }) =>
-        vscode.TextEdit.replace(new vscode.Range(line, start, line, end), text),
-    );
+function corrections(document: vscode.TextDocument, ranges: [number, number][]): vscode.TextEdit[] {
+    const settings = vscode.workspace.getConfiguration(SETTINGS, document);
+    const text = document.getText();
+    const lines = text.split(/\r\n|\r|\n/);
+    const options = {
+        keywords: settings.get<Style>('keywordCase', 'CamelCase'),
+        spacing: settings.get('correctSpacing', true),
+        names: settings.get('correctNames', true) ? new ProgramNames(document.fileName, text, readFile) : undefined,
+    };
+    return ranges
+        .flatMap(([first, last]) => findCorrections(lines, first, last, options))
+        .map(({ line, start, end, text }) => vscode.TextEdit.replace(new vscode.Range(line, start, line, end), text));
 }
