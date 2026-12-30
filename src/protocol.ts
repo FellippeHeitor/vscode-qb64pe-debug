@@ -103,7 +103,9 @@ export function buildFrames(callStack: string, line: number): Frame[] {
         .filter((entry) => entry !== '')
         .map((entry) => {
             const match = /^(.*), line\s*(-?\d+)$/.exec(entry);
-            return match ? { name: match[1], from: Number(match[2]) } : { name: entry, from: 0 };
+            // a procedure of an $INCLUDE file comes after "(file, line) ", which the frame's line already tells
+            const name = (match ? match[1] : entry).replace(/^\(.*?, \d+\) (?=SUB |FUNCTION )/, '');
+            return { name, from: match ? Number(match[2]) : 0 };
         });
     const frames: Frame[] = [];
     let current = line;

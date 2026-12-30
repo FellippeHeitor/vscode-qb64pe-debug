@@ -106,6 +106,10 @@ export class ProgramSource {
         return this.procedures[a - 1] === this.procedures[b - 1];
     }
 
+    inProcedure(line: number): boolean {
+        return (this.procedures[line - 1] ?? 0) > 0;
+    }
+
     /** Variables a procedure gets from the main module with SHARED, in capitals. */
     sharedNames(line: number): Set<string> {
         const names = new Set<string>();

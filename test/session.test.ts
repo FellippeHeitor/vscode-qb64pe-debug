@@ -4,9 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, test } from 'node:test';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { Client, programs, sleep, text } from './client.ts';
+import { Client, compiler, programs, sleep, text } from './client.ts';
 
 let client: Client;
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-debug-'));
+process.on('exit', () => fs.rmSync(folder, { recursive: true, force: true }));
 const open = (file: string) => (client = new Client(file));
 afterEach(() => client.close());
 
@@ -434,4 +436,67 @@ test('data breakpoints can be changed while the program runs, and hold long text
     await d.request('setDataBreakpoints', { breakpoints: [] });
     await d.request('continue', { threadId: 1 });
     assert.equal((await d.event('stopped', 'terminated')).event, 'terminated');
+});
+
+const includes = { add: path.join(programs, 'includes_add.bi'), subs: path.join(programs, 'lib/includes_subs.bm') };
+const places = (frames: DebugProtocol.StackFrame[]) => frames.map(({ name, source, line }) => `${name} ${source!.name}:${line}`);
+
+test('steps into $INCLUDE files, over and out of them', async () => {
+    const c = open('includes.bas');
+    await c.launch({ stopOnEntry: true });
+    await c.stop();
+    const go = async (command: string) => {
+        await c.request(command, { threadId: 1 });
+        return places((await c.stop()).frames);
+    };
+    assert.deepEqual(await go('next'), ['Main module includes.bas:4']);
+    assert.match(text(await c.request('stepOut', { threadId: 1 }, true)), /main module/);
+    assert.deepEqual(await go('stepIn'), ['Main module includes_add.bi:2']);
+    assert.deepEqual(await go('next'), ['Main module includes_add.bi:3']);
+    assert.equal(await c.evaluate('added'), '10');
+    assert.deepEqual(await go('stepOut'), ['Main module includes.bas:6']);
+    assert.deepEqual(await go('next'), ['Main module includes.bas:7']);
+    assert.deepEqual(await go('stepIn'), ['SUB Twice includes_subs.bm:2', 'Main module includes.bas:7']);
+    assert.deepEqual(await go('next'), ['SUB Twice includes_subs.bm:3', 'Main module includes.bas:7']);
+    assert.deepEqual(await go('next'), ['SUB Twice includes_subs.bm:4', 'Main module includes.bas:7']);
+    assert.equal(await c.evaluate('inner'), '6');
+    assert.deepEqual(await go('stepOut'), ['Main module includes.bas:8']);
+    assert.deepEqual(await go('stepIn'), ['SUB Host includes.bas:13', 'Main module includes.bas:8']);
+    assert.deepEqual(await go('next'), ['SUB Host includes.bas:14', 'Main module includes.bas:8']);
+    // the code included in Host is run as one step
+    assert.deepEqual(await go('next'), ['SUB Host includes.bas:16', 'Main module includes.bas:8']);
+});
+
+test('breakpoints in $INCLUDE files stop in each place that includes them', async () => {
+    const c = open('includes.bas');
+    await c.request('initialize', { adapterID: 'qb64pe', linesStartAt1: true, columnsStartAt1: true, pathFormat: 'path' });
+    const launched = c.request('launch', { program: c.program, compiler, output: path.join(folder, 'includes'), console: 'internalConsole' });
+    await c.event('initialized');
+    await c.setBreakpoints([1], includes.add);
+    await c.setBreakpoints([3], includes.subs);
+    await c.request('configurationDone');
+    await launched;
+    const first = await c.stop();
+    assert.deepEqual([first.event.body.reason, ...places(first.frames)], ['breakpoint', 'Main module includes_add.bi:2']);
+    // the first line of the statement is what's shown, but another file's lines aren't offered
+    const targets = async (line: number, file: string) => (await c.request('gotoTargets', { source: { path: file }, line })).targets;
+    assert.deepEqual((await targets(3, includes.add)).map(({ line }: { line: number }) => line), [3]);
+    assert.deepEqual(await targets(6, c.program), []);
+    await c.request('continue', { threadId: 1 });
+    assert.deepEqual(places((await c.stop()).frames), ['SUB Twice includes_subs.bm:3', 'Main module includes.bas:7']);
+    const [last] = await c.setBreakpoints([4], includes.subs);
+    assert.equal(last.verified, true);
+    await c.request('continue', { threadId: 1 });
+    assert.deepEqual(places((await c.stop()).frames), ['SUB Twice includes_subs.bm:4', 'Main module includes.bas:7']);
+    await c.request('continue', { threadId: 1 });
+    const second = await c.stop();
+    assert.deepEqual(places(second.frames), ['SUB Host includes_add.bi:2', 'Main module includes.bas:8']);
+    const { Shared } = await c.variables(second.frames[0].id);
+    assert.ok(Shared.some(({ name }) => name.startsWith('seen')));
+    const [other] = await c.setBreakpoints([1], path.join(programs, 'inc.bi'));
+    assert.match(other.message!, /doesn't include/);
+    await c.setBreakpoints([], includes.add);
+    await c.request('continue', { threadId: 1 });
+    await c.event('terminated');
+    assert.match(c.output('stdout'), /total 28/);
 });

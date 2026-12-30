@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { check, compile } from '../src/compiler.ts';
 import { readReport } from '../src/report.ts';
 
-const compiler = process.env.QB64PE ?? path.join(os.homedir(), 'git/QB64pe/qb64pe_symbols');
+const compiler = process.env.QB64PE ?? path.join(os.homedir(), 'git/QB64pe/qb64pe_includes');
 const PROGRAM = '/P/Main.bas';
 const read = (log: string) =>
     readReport(log, PROGRAM, ['/P/Lib/Inner.bi']).map(({ file, line, severity, message, unused }) => [file, line, severity, message, unused]);

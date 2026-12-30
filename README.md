@@ -10,6 +10,8 @@ Compiles a QB64 Phoenix Edition program and debugs it from VS Code, through the 
 
 Breakpoints, continue, pause, step over (whole line), step into (one statement), step out, Run to Cursor, Jump to Cursor (within the same procedure), the call stack, and unhandled errors with their text all work. Continuing after an error answers yes to the program's "Continue?".
 
+They work in `$INCLUDE` files too. Step into enters the code that a file adds in the middle of the program, step over runs it as one step, and step out runs it to its end. A breakpoint in a file that is included more than once stops in each place. This needs the `debugger-includes` branch of QB64pe; with older versions, stepping goes over that code.
+
 While paused, the Variables view shows the procedure's variables and the shared ones, with arrays and TYPEs that open. They can be changed there, watched, or read by pointing at them in the source. Watches take variables, elements and members, such as `team(i + 1).at.x`, but don't calculate. Values are shown and typed as in QB64: `&HFF`, `"a" + CHR$(10)`.
 
 The values are also shown at the end of each line, from the top of the paused procedure down to the line it's paused at. Turn that off with VS Code's `debug.inlineValues` setting.
@@ -37,7 +39,7 @@ A line you change is tidied up as in the QB64pe IDE when the cursor leaves it: `
 - Of the procedures in the call stack, only the paused one's own variables can be read. The main module's can always be.
 - `_Dynamic` arrays inside a TYPE aren't shown, nor arrays received by a procedure that never uses an index on them.
 - Break on Value Change takes single values, not whole arrays or TYPEs, and is forgotten when the program ends. The pause comes at the next line, so a loop that fits in one line runs to its end first. A change made by the very last line isn't seen.
-- Code in `$INCLUDE` files can't be stopped at. Stepping goes over it.
+- QB64pe's own include files and `$USELIBRARY` libraries can't be stopped at. Stepping goes over them. Jump to Cursor only works within the same file.
 - A program waiting in `INPUT` or `SLEEP` pauses only once it moves on.
 - Next to the code, whole arrays and TYPEs aren't shown, only their elements and members. Values are the current ones, not those from when each line ran.
 - While editing an `$INCLUDE` file, only the procedures in it and in the files it includes are known, not those of the program that includes it.
@@ -49,6 +51,6 @@ A line you change is tidied up as in the QB64pe IDE when the cursor leaves it: `
 
 ## Develop
 
-`npm install`, then F5 in VS Code opens a window on `sample/`. `npm test` needs a compiler: set `QB64PE`, or it uses `~/git/QB64pe/qb64pe_symbols`. `npm run package` writes the `.vsix`; install it with Extensions: Install from VSIX. The tests compile one program at a time because builds share the compiler's temporary folder.
+`npm install`, then F5 in VS Code opens a window on `sample/`. `npm test` needs a compiler: set `QB64PE`, or it uses `~/git/QB64pe/qb64pe_includes`. `npm run package` writes the `.vsix`; install it with Extensions: Install from VSIX. The tests compile one program at a time because builds share the compiler's temporary folder.
 
 `src/protocol.ts` is the `$DEBUG` client, `src/inspector.ts` finds and reads variables using the compiler's symbol file, `src/session.ts` is the debug adapter (free of VS Code imports), `src/launcher.ts` the small process that starts programs inside a terminal. `src/editor.ts` is the part that works while editing and next to the code, with `src/autoFormat.ts` and `src/checker.ts`, on top of `src/format.ts`, `src/names.ts`, `src/inlineValues.ts`, `src/navigation.ts`, `src/completion.ts`, `src/report.ts`, `src/signatures.ts`, `src/declarations.ts` and `src/template.ts`. `src/builtins.ts` is generated from QB64pe's source: run `node scripts/builtins.mjs [QB64pe folder]` to update it. `syntaxes/qb64.tmLanguage.json` and `src/keywords.ts` are too: `node scripts/grammar.mjs [QB64pe folder]`.

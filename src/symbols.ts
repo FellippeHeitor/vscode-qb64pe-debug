@@ -34,11 +34,23 @@ export interface Variable {
     include?: string;
 }
 
+/** Each time that a file is included. */
+export interface IncludedFile {
+    path: string;
+    /** Number of its first line in "lines" and in the debug protocol. */
+    firstLine: number;
+    lineCount: number;
+    /** Number of the line that includes it. */
+    includedAt: number;
+}
+
 export interface Symbols {
     version: number;
     pointerSize: number;
     /** Lines the program can stop at. */
     lines: number[];
+    /** Missing if the compiler can't stop in $INCLUDE files. */
+    files?: IncludedFile[];
     types: UserType[];
     variables: Variable[];
 }

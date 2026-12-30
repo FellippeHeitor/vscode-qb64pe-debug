@@ -7,7 +7,7 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 
 const root = path.resolve(__dirname, '../..');
 export const programs = path.join(root, 'test/programs');
-export const compiler = process.env.QB64PE ?? path.join(os.homedir(), 'git/QB64pe/qb64pe_symbols');
+export const compiler = process.env.QB64PE ?? path.join(os.homedir(), 'git/QB64pe/qb64pe_includes');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-debug-'));
 process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
 

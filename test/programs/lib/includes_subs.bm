@@ -1,0 +1,5 @@
+SUB Twice (n AS LONG)
+    DIM inner AS LONG
+    inner = n * 2
+    total = total + inner
+END SUB

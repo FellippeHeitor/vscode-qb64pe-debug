@@ -15,6 +15,7 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { compile } from './compiler.ts';
+import { pathKey, ProgramFiles, samePath } from './files.ts';
 import { Inspector, type Item, type Scope as VariableScope } from './inspector.ts';
 import { ProgramLink, type Place, type Stop } from './protocol.ts';
 import { ProgramSource } from './source.ts';
@@ -35,9 +36,10 @@ export interface LaunchArguments extends DebugProtocol.LaunchRequestArguments {
 
 interface Breakpoint {
     id: number;
+    file: string;
     /** Where the user put it. */
     requested: number;
-    /** Where the program stops, or undefined if it never will. */
+    /** Line of the same file where the program stops, or undefined if it never will. */
     line?: number;
 }
 
@@ -67,8 +69,10 @@ class UserError extends Error {}
 export class QB64Session extends DebugSession {
     private readonly launcher: string;
     private program = '';
-    private source?: ProgramSource;
-    private breakpoints: Breakpoint[] = [];
+    /** Without the $INCLUDE files until it's compiled. */
+    private files?: ProgramFiles;
+    /** By the pathKey of their file. */
+    private readonly breakpoints = new Map<string, Breakpoint[]>();
     private nextBreakpointId = 1;
     private compiled = false;
     /** What each dataId given to the client means. */
@@ -138,7 +142,7 @@ export class QB64Session extends DebugSession {
         this.program = path.resolve(args.program);
         if (!isFile(this.program)) throw new UserError(`${this.program} doesn't exist.`);
         const source = new ProgramSource(fs.readFileSync(this.program, 'utf8'));
-        this.source = source;
+        this.files = new ProgramFiles(this.program, source);
         this.sendEvent(new InitializedEvent());
 
         const debug = !args.noDebug;
@@ -153,14 +157,14 @@ export class QB64Session extends DebugSession {
         const compiler = path.resolve(args.compiler);
         if (!isFile(compiler)) throw new UserError(`The compiler ${compiler} doesn't exist.`);
 
-        const output = await this.build(args, compiler, source);
+        const { output, files } = await this.build(args, compiler, source);
         await this.configurationDone;
         if (this.cancel.signal.aborted) throw new UserError('Cancelled.');
-        await this.startProgram(args, output, debug, source);
+        await this.startProgram(args, output, debug, files);
         respond();
     }
 
-    private async build(args: LaunchArguments, compiler: string, source: ProgramSource): Promise<string> {
+    private async build(args: LaunchArguments, compiler: string, source: ProgramSource): Promise<{ output: string; files: ProgramFiles }> {
         const { dir, name } = path.parse(this.program);
         const output = path.resolve(args.output ?? path.join(dir, name + (process.platform === 'win32' ? '.exe' : '')));
         if (output === this.program) throw new UserError('"output" would overwrite the program\'s source.');
@@ -173,7 +177,7 @@ export class QB64Session extends DebugSession {
         if (!result.ok) {
             const event: DebugProtocol.OutputEvent = new OutputEvent(result.log + '\n', 'stderr');
             if (result.errorLine) {
-                event.body.source = this.programSource();
+                event.body.source = this.sourceOf(this.program);
                 event.body.line = this.convertDebuggerLineToClient(result.errorLine);
             }
             this.sendEvent(event);
@@ -185,19 +189,19 @@ export class QB64Session extends DebugSession {
         if (result.log) this.print(result.log + '\n');
 
         this.symbols = result.symbols;
-        source.stoppable = result.symbols && new Set(result.symbols.lines);
+        const files = (this.files = new ProgramFiles(this.program, source, result.symbols));
         if (!args.noDebug && !result.symbolSupport) {
             this.print("This version of QB64pe can't write debug symbols, so variables aren't available.\n");
         }
         this.compiled = true;
-        for (const breakpoint of this.breakpoints) {
-            breakpoint.line = source.stoppableLine(breakpoint.requested);
+        for (const breakpoint of [...this.breakpoints.values()].flat()) {
+            breakpoint.line = files.source(breakpoint.file)?.stoppableLine(breakpoint.requested);
             this.sendEvent(new BreakpointEvent('changed', this.describe(breakpoint)));
         }
-        return output;
+        return { output, files };
     }
 
-    private async startProgram(args: LaunchArguments, output: string, debug: boolean, source: ProgramSource): Promise<void> {
+    private async startProgram(args: LaunchArguments, output: string, debug: boolean, files: ProgramFiles): Promise<void> {
         const env: Env = { ...args.env };
         const link = debug ? new ProgramLink() : undefined;
         let accepted: Promise<void> | undefined;
@@ -213,7 +217,7 @@ export class QB64Session extends DebugSession {
         }
 
         let where = args.console ?? 'auto';
-        if (where === 'auto') where = source.usesConsole ? 'integratedTerminal' : 'internalConsole';
+        if (where === 'auto') where = files.main.usesConsole ? 'integratedTerminal' : 'internalConsole';
         const target =
             where === 'internalConsole'
                 ? startCaptured(output, args.args ?? [], env, (text, category) => this.sendEvent(new OutputEvent(text, category)))
@@ -256,8 +260,7 @@ export class QB64Session extends DebugSession {
         if (this.symbols) this.inspector = new Inspector(link, this.symbols, hostFloatFormat());
         this.expected = args.stopOnEntry ? 'entry' : 'run';
         link.handshake({
-            // with some room, as the program doesn't check line numbers against it
-            lineCount: source.lines.length + 10,
+            lineCount: files.lineCount,
             breakpoints: [...this.activeLines()],
             paused: args.stopOnEntry ?? false,
         });
@@ -351,55 +354,45 @@ export class QB64Session extends DebugSession {
         response: DebugProtocol.SetBreakpointsResponse,
         args: DebugProtocol.SetBreakpointsArguments,
     ): void {
-        const requested = args.breakpoints ?? [];
-        if (!this.source || !samePath(args.source.path, this.program)) {
-            response.body = {
-                breakpoints: requested.map(({ line }) => ({
-                    id: this.nextBreakpointId++,
-                    verified: false,
-                    line,
-                    message: 'QB64pe can only stop in the main file, not in $INCLUDE files.',
-                })),
-            };
-            this.sendResponse(response);
-            return;
-        }
-
+        const file = args.source.path ?? '';
         const before = this.activeLines();
-        const source = this.source;
-        this.breakpoints = requested.map(({ line }) => {
-            const number = this.convertClientLineToDebugger(line);
-            return {
-                id: this.nextBreakpointId++,
-                requested: number,
-                line: this.compiled ? source.stoppableLine(number) : undefined,
-            };
+        const source = this.compiled ? this.files?.source(file) : undefined;
+        const breakpoints = (args.breakpoints ?? []).map(({ line }): Breakpoint => {
+            const requested = this.convertClientLineToDebugger(line);
+            return { id: this.nextBreakpointId++, file, requested, line: source?.stoppableLine(requested) };
         });
+        this.breakpoints.set(pathKey(file), breakpoints);
         const after = this.activeLines();
         if (this.connected) {
             for (const line of before) if (!after.has(line)) this.link?.send('clear breakpoint', line);
             for (const line of after) if (!before.has(line)) this.link?.send('set breakpoint', line);
         }
-        response.body = { breakpoints: this.breakpoints.map((breakpoint) => this.describe(breakpoint)) };
+        response.body = { breakpoints: breakpoints.map((breakpoint) => this.describe(breakpoint)) };
         this.sendResponse(response);
     }
 
+    /** The numbers of the lines to stop at, in every place where their files are included. */
     private activeLines(): Set<number> {
-        return new Set(this.breakpoints.flatMap(({ line }) => (line === undefined ? [] : [line])));
+        const breakpoints = [...this.breakpoints.values()].flat();
+        return new Set(breakpoints.flatMap(({ file, line }) => (line === undefined ? [] : (this.files?.numbers(file, line) ?? []))));
     }
 
     private describe(breakpoint: Breakpoint): DebugProtocol.Breakpoint {
-        const { id, requested, line } = breakpoint;
+        const { id, file, requested, line } = breakpoint;
+        const source = this.files?.source(file);
         const result: DebugProtocol.Breakpoint = {
             id,
             verified: line !== undefined,
-            source: this.programSource(),
+            source: this.sourceOf(file),
             line: this.convertDebuggerLineToClient(requested),
         };
         if (line === undefined) {
-            result.message = this.compiled ? 'There is no code to stop at from here on.' : 'Waiting for the program to be compiled.';
-        } else if (this.source!.firstLine(line) > requested) {
-            result.line = this.convertDebuggerLineToClient(this.source!.firstLine(line));
+            if (!this.compiled) result.message = 'Waiting for the program to be compiled.';
+            else if (source) result.message = 'There is no code to stop at from here on.';
+            else if (this.files?.includes) result.message = "The program doesn't include this file.";
+            else result.message = 'This version of QB64pe can only stop in the main file, not in $INCLUDE files.';
+        } else if (source && source.firstLine(line) > requested) {
+            result.line = this.convertDebuggerLineToClient(source.firstLine(line));
         }
         return result;
     }
@@ -481,7 +474,8 @@ export class QB64Session extends DebugSession {
     }
 
     protected override stepOutRequest(response: DebugProtocol.StepOutResponse): void {
-        if (this.pausedAt && this.pausedAt.sub === '') {
+        // from code included in the main module, it goes back to the file that includes it
+        if (this.pausedAt?.sub === '' && !this.files?.find(this.pausedAt.line).copy) {
             this.refuse(response, "This is the main module: there's nothing to step out of.");
             return;
         }
@@ -500,12 +494,15 @@ export class QB64Session extends DebugSession {
         response: DebugProtocol.GotoTargetsResponse,
         args: DebugProtocol.GotoTargetsArguments,
     ): void {
-        const source = this.source;
         const targets: DebugProtocol.GotoTarget[] = [];
-        if (source && this.pausedAt && samePath(args.source.path, this.program)) {
+        const paused = this.pausedAt && this.files?.find(this.pausedAt.line);
+        // only within the same file, and the same time that it's included
+        if (paused && samePath(args.source.path, paused.file)) {
+            const { source, copy } = paused;
             const line = source.stoppableLine(this.convertClientLineToDebugger(args.line));
-            if (line !== undefined && source.sameProcedure(line, this.pausedAt.line)) {
-                targets.push({ id: line, label: `Line ${line}`, line: this.convertDebuggerLineToClient(source.firstLine(line)) });
+            if (line !== undefined && source.sameProcedure(line, paused.line)) {
+                const id = copy ? copy.firstLine + line - 1 : line;
+                targets.push({ id, label: `Line ${line}`, line: this.convertDebuggerLineToClient(source.firstLine(line)) });
             }
         }
         response.body = { targets };
@@ -543,15 +540,15 @@ export class QB64Session extends DebugSession {
     }
 
     protected override stackTraceRequest(response: DebugProtocol.StackTraceResponse): void {
-        const { pausedAt: stop, source } = this;
+        const { pausedAt: stop, files } = this;
         const stackFrames =
-            stop && source
+            stop && files
                 ? stop.frames.map((frame, index): DebugProtocol.StackFrame => {
-                      const range = source.locate(frame.line, index === 0 ? stop.statement : undefined);
+                      const range = files.locate(frame.line, index === 0 ? stop.statement : undefined);
                       return {
                           id: index + 1,
                           name: frame.name || 'Main module',
-                          source: this.programSource(),
+                          source: this.sourceOf(range.file),
                           line: this.convertDebuggerLineToClient(range.line),
                           column: this.convertDebuggerColumnToClient(range.column),
                           endLine: this.convertDebuggerLineToClient(range.endLine),
@@ -565,13 +562,13 @@ export class QB64Session extends DebugSession {
 
     /** The place in the program that a frame stands for. */
     private scopeOf(frameId = 1): VariableScope | undefined {
-        const { pausedAt: stop, source } = this;
+        const { pausedAt: stop, files } = this;
         const frame = stop?.frames[frameId - 1];
-        if (!stop || !source || !frame) return undefined;
+        if (!stop || !files || !frame) return undefined;
         const current = frameId === 1;
         // only the paused procedure's internal name is known, but callers can still see what is shared
         const sub = current ? stop.sub : frame.name;
-        return { sub, current: current || sub === '', sharedNames: sub ? source.sharedNames(frame.line) : new Set() };
+        return { sub, current: current || sub === '', sharedNames: sub ? files.sharedNames(frame.line) : new Set() };
     }
 
     private contain(container: Container): number {
@@ -709,8 +706,8 @@ export class QB64Session extends DebugSession {
         this.sendResponse(response);
     }
 
-    private programSource(): Source {
-        return new Source(path.basename(this.program), this.convertDebuggerPathToClient(this.program));
+    private sourceOf(file: string): Source {
+        return new Source(path.basename(file), this.convertDebuggerPathToClient(file));
     }
 
     private print(text: string): void {
@@ -724,17 +721,4 @@ function shorten(text: string, length: number): string {
 
 function isFile(file: string): boolean {
     return fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
-}
-
-function samePath(a: string | undefined, b: string): boolean {
-    if (!a) return false;
-    const normal = (file: string) => {
-        try {
-            file = fs.realpathSync.native(file);
-        } catch {
-            file = path.resolve(file);
-        }
-        return process.platform === 'linux' ? file : file.toLowerCase();
-    };
-    return normal(a) === normal(b);
 }
