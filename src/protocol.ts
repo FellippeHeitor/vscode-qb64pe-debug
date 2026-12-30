@@ -56,7 +56,7 @@ export interface Place {
     type: string;
 }
 
-/** The program doesn't answer what it finds invalid. */
+/** Programs made by older versions of QB64pe don't answer what they find invalid. */
 const REPLY_TIMEOUT = 3000;
 
 export function int32(value: number): Buffer {
@@ -131,7 +131,7 @@ export class ProgramLink extends EventEmitter {
     private errorText?: string;
     private changes: Change[] = [];
     private nextRequest = 1;
-    private readonly requests = new Map<number, (value: Buffer | undefined) => void>();
+    private readonly requests = new Map<number, (reply: Buffer | Error) => void>();
 
     /** Starts listening and returns the port. */
     async listen(): Promise<number> {
@@ -225,19 +225,19 @@ export class ProgramLink extends EventEmitter {
     private request(send: (id: number) => void): Promise<Buffer> {
         return new Promise((resolve, reject) => {
             const id = this.nextRequest++;
-            const timer = setTimeout(() => this.requests.get(id)?.(undefined), REPLY_TIMEOUT);
-            this.requests.set(id, (value) => {
+            const timer = setTimeout(() => this.requests.get(id)?.(new Error('(not available)')), REPLY_TIMEOUT);
+            this.requests.set(id, (reply) => {
                 clearTimeout(timer);
                 this.requests.delete(id);
-                if (value) resolve(value);
-                else reject(new Error('(not available)'));
+                if (reply instanceof Error) reject(reply);
+                else resolve(reply);
             });
             send(id);
         });
     }
 
     private dropRequests(): void {
-        for (const done of [...this.requests.values()]) done(undefined);
+        for (const done of [...this.requests.values()]) done(new Error('(not available)'));
     }
 
     /** Lets the program go on by itself. */
@@ -305,6 +305,13 @@ export class ProgramLink extends EventEmitter {
             case 'array bounds':
                 this.requests.get(value.readInt32LE(0))?.(value.subarray(4));
                 break;
+            case 'request failed': {
+                // our request, or 0 if it had none, the command, and the reason after a zero
+                if (value.length < 4) break;
+                const reason = value.subarray(value.indexOf(0, 4) + 1).toString('latin1');
+                this.requests.get(value.readInt32LE(0))?.(new Error(`(${reason})`));
+                break;
+            }
             case 'enter input':
                 this.emit('input', true);
                 break;
