@@ -1,0 +1,8 @@
+$CONSOLE:ONLY
+$DEBUG
+DIM SHARED n AS LONG
+n = 1
+'$INCLUDE:'inc.bi'
+n = n + 1
+PRINT n
+SYSTEM

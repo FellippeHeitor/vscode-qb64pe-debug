@@ -1,0 +1,168 @@
+{
+  "name": "qb64pe-debug",
+  "displayName": "QB64pe Debugger",
+  "description": "Debug QB64 Phoenix Edition programs in VS Code",
+  "version": "0.1.0",
+  "publisher": "fellippeheitor",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Debuggers"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onDebugResolve:qb64pe",
+    "onDebugDynamicConfigurations:qb64pe"
+  ],
+  "contributes": {
+    "breakpoints": [
+      {
+        "language": "vb"
+      },
+      {
+        "language": "qb64"
+      },
+      {
+        "language": "QB64"
+      },
+      {
+        "language": "qb64pe"
+      },
+      {
+        "language": "QB64PE"
+      }
+    ],
+    "configuration": {
+      "title": "QB64pe Debugger",
+      "properties": {
+        "qb64pe-debug.compilerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path of the QB64pe compiler (`qb64pe`, or `qb64pe.exe` on Windows)."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "qb64pe",
+        "label": "QB64pe",
+        "languages": [
+          "vb",
+          "qb64",
+          "QB64",
+          "qb64pe",
+          "QB64PE"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The main .bas file. It must contain $DEBUG.",
+                "default": "${file}"
+              },
+              "compiler": {
+                "type": "string",
+                "description": "Path of the QB64pe compiler. Defaults to the qb64pe-debug.compilerPath setting."
+              },
+              "compilerArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Extra options for the compiler, such as -f:OptimizeCppProgram=true.",
+                "default": []
+              },
+              "output": {
+                "type": "string",
+                "description": "The executable to write. Defaults to the program's name, next to it."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Command line arguments for the program.",
+                "default": []
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Extra environment variables for the program.",
+                "default": {}
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Pause before the first statement.",
+                "default": false
+              },
+              "console": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "internalConsole",
+                  "integratedTerminal",
+                  "externalTerminal"
+                ],
+                "enumDescriptions": [
+                  "The integrated terminal if the program uses $CONSOLE, otherwise the Debug Console.",
+                  "The Debug Console. The program can't read input from it.",
+                  "VS Code's integrated terminal.",
+                  "A terminal window of its own."
+                ],
+                "description": "Where a $CONSOLE program's text goes.",
+                "default": "auto"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "qb64pe",
+            "request": "launch",
+            "name": "Debug QB64pe program",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "QB64pe: Launch",
+            "description": "Compile and debug a QB64pe program",
+            "body": {
+              "type": "qb64pe",
+              "request": "launch",
+              "name": "Debug QB64pe program",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "esbuild src/extension.ts src/adapterMain.ts src/launcher.ts --bundle --platform=node --target=node20 --external:vscode --outdir=dist --sourcemap",
+    "build:test": "esbuild test/*.test.ts --bundle --platform=node --outdir=test/out --log-level=warning",
+    "test": "npm run check && npm run build && npm run build:test && node --test --test-concurrency=1 test/out/*.test.js",
+    "test:host": "npm run build && ./test/host.sh"
+  },
+  "dependencies": {
+    "@vscode/debugadapter": "^1.68.0",
+    "@vscode/debugprotocol": "^1.68.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/vscode": "1.90",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

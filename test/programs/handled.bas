@@ -1,0 +1,11 @@
+$CONSOLE:ONLY
+$DEBUG
+DIM SHARED n AS LONG
+ON ERROR GOTO handler
+n = 1
+ERROR 5
+n = 2
+PRINT "survived"; n
+SYSTEM
+handler:
+RESUME NEXT

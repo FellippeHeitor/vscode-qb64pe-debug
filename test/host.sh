@@ -1,0 +1,15 @@
+#!/bin/bash
+# Runs test/host.js inside a throwaway VS Code profile (macOS). Build first.
+cd "$(dirname "$0")/.." || exit 1
+profile=$(mktemp -d)
+env -u ELECTRON_RUN_AS_NODE "${VSCODE:-/Applications/Visual Studio Code.app/Contents/MacOS/Code}" \
+    --user-data-dir="$profile/data" --extensions-dir="$profile/extensions" \
+    --disable-workspace-trust --skip-welcome --disable-updates \
+    --extensionDevelopmentPath="$PWD" --extensionTestsPath="$PWD/test/host.js" "$PWD/sample" >"$profile/log" 2>&1 &
+pid=$!
+for _ in $(seq 55); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+kill $pid 2>/dev/null && echo "Took too long"
+wait $pid; status=$?
+grep -A4 -E 'HOST TEST PASSED|^(Assertion)?Error' "$profile/log" | cut -c1-600
+rm -rf "$profile"
+exit $status

@@ -1,0 +1,6 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "type": "qb64pe", "request": "launch", "name": "Debug QB64pe program", "program": "${file}" }
+  ]
+}
