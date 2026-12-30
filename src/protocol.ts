@@ -23,8 +23,17 @@ export interface Stop {
     /** Internal name of the current procedure, empty in the main module. */
     sub: string;
     errorText?: string;
+    /** The watched values that changed, if that is why it paused. */
+    changes: Change[];
     /** Innermost frame first. */
     frames: Frame[];
+}
+
+export interface Change {
+    /** The number given to watch. */
+    id: number;
+    before: Buffer;
+    after: Buffer;
 }
 
 export interface Handshake {
@@ -120,6 +129,7 @@ export class ProgramLink extends EventEmitter {
     private pendingStop?: Omit<Stop, 'frames' | 'sub'> & { sub?: string };
     private statement?: number;
     private errorText?: string;
+    private changes: Change[] = [];
     private nextRequest = 1;
     private readonly requests = new Map<number, (value: Buffer | undefined) => void>();
 
@@ -184,6 +194,22 @@ export class ProgramLink extends EventEmitter {
         this.send(`set ${kind(place.scope)} address`, Buffer.concat([encodePlace(place, 0, true), length, value]));
     }
 
+    /**
+     * Pauses when a value changes, until unwatch. id must be unique. If the
+     * program is running, it's compared from the next line on.
+     */
+    watch(id: number, place: Place): void {
+        this.sendWatchpoint('set', id, place);
+    }
+
+    unwatch(id: number, place: Place): void {
+        this.sendWatchpoint('clear', id, place);
+    }
+
+    private sendWatchpoint(action: 'set' | 'clear', id: number, place: Place): void {
+        this.send(`${action} ${kind(place.scope)} watchpoint`, Buffer.concat([encodePlace(place, 0, true, id), text('changed')]));
+    }
+
     /** Lower and upper bounds of an array, or none if it doesn't exist yet. */
     async bounds(scope: string, slot: number, dimensions: number): Promise<[number, number][]> {
         const reply = await this.request((id) =>
@@ -245,6 +271,11 @@ export class ProgramLink extends EventEmitter {
             case 'error text':
                 this.errorText = value.toString('latin1');
                 break;
+            case 'value changed': {
+                const end = 8 + value.readInt32LE(4);
+                this.changes.push({ id: value.readInt32LE(0), before: value.subarray(8, end), after: value.subarray(end) });
+                break;
+            }
             case 'line number':
                 this.paused('line', value);
                 break;
@@ -292,7 +323,9 @@ export class ProgramLink extends EventEmitter {
             line: value.readInt32LE(value.length - 4),
             statement: kind === 'error' ? undefined : this.statement,
             errorText: kind === 'error' ? this.errorText : undefined,
+            changes: this.changes,
         };
+        this.changes = [];
         this.statement = undefined;
         this.errorText = undefined;
     }
@@ -300,15 +333,17 @@ export class ProgramLink extends EventEmitter {
 
 const kind = (scope: string) => (scope === '' ? 'global' : 'local');
 
-function encodePlace(place: Place, id: number, writing: boolean): Buffer {
-    const text = (value: string) => {
-        const length = Buffer.alloc(2);
-        length.writeInt16LE(value.length);
-        return Buffer.concat([length, Buffer.from(value, 'latin1')]);
-    };
+function text(value: string): Buffer {
+    const length = Buffer.alloc(2);
+    length.writeInt16LE(value.length);
+    return Buffer.concat([length, Buffer.from(value, 'latin1')]);
+}
+
+/** number is the IDE's one for the variable. We only use it to tell watchpoints apart. */
+function encodePlace(place: Place, id: number, writing: boolean, number = 0): Buffer {
     const member = int32(place.member ? 1 : 0);
     return Buffer.concat([
-        int32(0), // the IDE's number for the variable
+        int32(number),
         Buffer.from([place.indexes.length > 0 ? 0xff : 0]),
         int32(0), // its line, for a check that asking for the bounds replaces
         int32(place.slot),

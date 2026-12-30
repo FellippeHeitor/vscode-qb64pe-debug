@@ -16,7 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { compile } from './compiler.ts';
 import { Inspector, type Item, type Scope as VariableScope } from './inspector.ts';
-import { ProgramLink, type Stop } from './protocol.ts';
+import { ProgramLink, type Place, type Stop } from './protocol.ts';
 import { ProgramSource } from './source.ts';
 import type { Symbols } from './symbols.ts';
 import { startCaptured, startInTerminal, type Env, type Target } from './target.ts';
@@ -41,6 +41,14 @@ interface Breakpoint {
     line?: number;
 }
 
+/** A value that pauses the program when it changes. */
+interface Watch {
+    /** Also its number in the program. */
+    id: number;
+    item: Item;
+    place: Place;
+}
+
 type Container = { scope: VariableScope; shared: boolean } | Item;
 
 const THREAD = 1;
@@ -48,6 +56,8 @@ const THREAD = 1;
 const CONNECT_TIMEOUT = 30_000;
 /** Longer texts are cut when listed. Copying a value gets all of it. */
 const MAX_TEXT = 2000;
+/** The same, for the values in the reason for a pause. */
+const MAX_REASON_TEXT = 60;
 
 type Expected = 'entry' | 'step' | 'pause' | 'goto' | 'run';
 
@@ -61,6 +71,10 @@ export class QB64Session extends DebugSession {
     private breakpoints: Breakpoint[] = [];
     private nextBreakpointId = 1;
     private compiled = false;
+    /** What each dataId given to the client means. */
+    private readonly watchable = new Map<string, Omit<Watch, 'id'>>();
+    /** The ones in use, by their dataId. */
+    private watches = new Map<string, Watch>();
 
     private readonly cancel = new AbortController();
     private configured!: () => void;
@@ -95,6 +109,7 @@ export class QB64Session extends DebugSession {
             supportsEvaluateForHovers: true,
             supportsSetVariable: true,
             supportsSetExpression: true,
+            supportsDataBreakpoints: true,
             supportsClipboardContext: true,
         };
         this.sendResponse(response);
@@ -287,11 +302,15 @@ export class QB64Session extends DebugSession {
 
         let reason: string;
         let description: string | undefined;
+        let hitBreakpointIds: number[] | undefined;
         if (stop.kind === 'error') {
             reason = 'exception';
             description = 'Unhandled error';
         } else if (stop.kind === 'watchpoint') {
             reason = 'data breakpoint';
+            hitBreakpointIds = stop.changes.map(({ id }) => id);
+            description = this.describeChanges(stop) || undefined;
+            if (description) this.print(description + '\n');
         } else if (expected !== 'run' && expected !== 'pause') {
             reason = expected;
         } else if (stop.kind === 'breakpoint') {
@@ -303,7 +322,20 @@ export class QB64Session extends DebugSession {
         const event: DebugProtocol.StoppedEvent = new StoppedEvent(reason, THREAD, stop.errorText);
         event.body.allThreadsStopped = true;
         if (description) event.body.description = description;
+        if (hitBreakpointIds) event.body.hitBreakpointIds = hitBreakpointIds;
         this.sendEvent(event);
+    }
+
+    private describeChanges(stop: Stop): string {
+        const watches = [...this.watches.values()];
+        return stop.changes
+            .flatMap(({ id, before, after }) => {
+                const item = watches.find((watch) => watch.id === id)?.item;
+                if (!item || !this.inspector) return [];
+                const [from, to] = [before, after].map((bytes) => shorten(this.inspector!.text(item, bytes), MAX_REASON_TEXT));
+                return `${item.path} changed from ${from} to ${to}`;
+            })
+            .join(', ');
     }
 
     private finish(exitCode?: number): void {
@@ -370,6 +402,51 @@ export class QB64Session extends DebugSession {
             result.line = this.convertDebuggerLineToClient(this.source!.firstLine(line));
         }
         return result;
+    }
+
+    protected override async dataBreakpointInfoRequest(
+        response: DebugProtocol.DataBreakpointInfoResponse,
+        args: DebugProtocol.DataBreakpointInfoArguments,
+    ): Promise<void> {
+        await this.answer(response, async (inspector) => {
+            const item = args.variablesReference
+                ? await this.itemNamed(inspector, args.variablesReference, args.name)
+                : await inspector.evaluate(args.name, this.scopeFor(args.frameId));
+            if (item.unavailable || item.bounds || item.udt) {
+                response.body = { dataId: null, description: `${item.path} can't be watched as a whole, only the values in it` };
+                return;
+            }
+            const { scope } = item.variable;
+            const dataId = `${scope}:${item.path}`;
+            this.watchable.set(dataId, { item, place: inspector.place(item) });
+            const procedure = scope && this.pausedAt?.frames[0].name;
+            // a slot number means nothing to the next build, so it isn't kept for it
+            response.body = {
+                dataId,
+                description: procedure ? `${item.path} in ${procedure}` : item.path,
+                accessTypes: ['write'],
+                canPersist: false,
+            };
+        });
+    }
+
+    protected override setDataBreakpointsRequest(
+        response: DebugProtocol.SetDataBreakpointsResponse,
+        args: DebugProtocol.SetDataBreakpointsArguments,
+    ): void {
+        const before = this.watches;
+        this.watches = new Map();
+        const breakpoints = args.breakpoints.map(({ dataId }): DebugProtocol.Breakpoint => {
+            const found = this.watchable.get(dataId);
+            if (!found) return { verified: false, message: 'Set it again from the Variables view.' };
+            const watch = this.watches.get(dataId) ?? before.get(dataId) ?? { id: this.nextBreakpointId++, ...found };
+            this.watches.set(dataId, watch);
+            return { id: watch.id, verified: true };
+        });
+        for (const [dataId, { id, place }] of before) if (!this.watches.has(dataId)) this.link?.unwatch(id, place);
+        for (const [dataId, { id, place }] of this.watches) if (!before.has(dataId)) this.link?.watch(id, place);
+        response.body = { breakpoints };
+        this.sendResponse(response);
     }
 
     // ---- running
@@ -534,13 +611,7 @@ export class QB64Session extends DebugSession {
         args: DebugProtocol.SetVariableArguments,
     ): Promise<void> {
         await this.answer(response, async (inspector) => {
-            const container = this.containers[args.variablesReference - 1];
-            // an array may have too many elements to go through them all
-            const first = container && 'bounds' in container && container.bounds?.[0][0];
-            const range = typeof first === 'number' ? ([Number(args.name.slice(1, -1)) - first, 1] as const) : [];
-            const items = await this.itemsIn(inspector, args.variablesReference, ...range);
-            const item = items.find(({ name }) => name === args.name);
-            if (!item) throw new Error(`There is no ${args.name} here`);
+            const item = await this.itemNamed(inspector, args.variablesReference, args.name);
             await inspector.change(item, args.value);
             response.body = { value: await inspector.show(item), type: item.type };
         });
@@ -601,6 +672,16 @@ export class QB64Session extends DebugSession {
         return inspector.children(container, start, count || undefined);
     }
 
+    private async itemNamed(inspector: Inspector, reference: number, name: string): Promise<Item> {
+        const container = this.containers[reference - 1];
+        // an array may have too many elements to go through them all
+        const first = container && 'bounds' in container && container.bounds?.[0][0];
+        const range = typeof first === 'number' ? ([Number(name.slice(1, -1)) - first, 1] as const) : [];
+        const item = (await this.itemsIn(inspector, reference, ...range)).find((candidate) => candidate.name === name);
+        if (!item) throw new Error(`There is no ${name} here`);
+        return item;
+    }
+
     private async describeItem(inspector: Inspector, item: Item, whole = false): Promise<DebugProtocol.Variable> {
         let value: string;
         try {
@@ -608,7 +689,7 @@ export class QB64Session extends DebugSession {
         } catch (error) {
             value = (error as Error).message;
         }
-        if (!whole && value.length > MAX_TEXT) value = value.slice(0, MAX_TEXT) + '…';
+        if (!whole) value = shorten(value, MAX_TEXT);
         const { named, indexed } = inspector.count(item);
         return {
             name: item.name,
@@ -635,6 +716,10 @@ export class QB64Session extends DebugSession {
     private print(text: string): void {
         this.sendEvent(new OutputEvent(text, 'console'));
     }
+}
+
+function shorten(text: string, length: number): string {
+    return text.length > length ? text.slice(0, length) + '…' : text;
 }
 
 function isFile(file: string): boolean {

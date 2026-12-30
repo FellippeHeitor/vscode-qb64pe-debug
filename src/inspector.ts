@@ -1,6 +1,6 @@
 // Finds, reads and changes the variables of a paused program.
 
-import type { ProgramLink } from './protocol.ts';
+import type { Place, ProgramLink } from './protocol.ts';
 import { matches, plainName, type Symbols, type UserType, type Variable } from './symbols.ts';
 import { decode, encode, readSize, type FloatFormat } from './values.ts';
 
@@ -57,16 +57,18 @@ export class Inspector {
         if (item.unavailable) return item.unavailable;
         if (item.bounds) return `${item.type}(${item.bounds.map(([low, high]) => `${low} TO ${high}`).join(', ')})`;
         if (item.udt) return item.type;
-        const { pointerSize } = this.symbols;
-        const size = readSize(item.type, pointerSize, item.member || item.indexes.length > 0);
-        return decode(item.type, await this.link.read(this.request(item, size)), pointerSize, this.float);
+        return this.text(item, await this.link.read(this.place(item)));
+    }
+
+    /** The text of a value the program sent. */
+    text(item: Item, bytes: Buffer): string {
+        return decode(item.type, bytes, this.symbols.pointerSize, this.float);
     }
 
     async change(item: Item, text: string): Promise<void> {
         if (item.unavailable || item.bounds || item.udt) throw new Error(`${item.path} can't be changed as a whole`);
-        const { pointerSize } = this.symbols;
-        const bytes = encode(item.type, text, pointerSize, this.float);
-        this.link.write(this.request(item, readSize(item.type, pointerSize, item.member || item.indexes.length > 0)), bytes);
+        const bytes = encode(item.type, text, this.symbols.pointerSize, this.float);
+        this.link.write(this.place(item), bytes);
     }
 
     count(item: Item): { named: number; indexed: number } {
@@ -207,8 +209,10 @@ export class Inspector {
         };
     }
 
-    private request(item: Item, size: number) {
+    /** Where a single value is. */
+    place(item: Item): Place {
         const { variable, indexes, offset, member, type } = item;
+        const size = readSize(type, this.symbols.pointerSize, member || indexes.length > 0);
         return {
             scope: variable.scope,
             slot: variable.slot,

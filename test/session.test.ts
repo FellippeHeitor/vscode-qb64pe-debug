@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, test } from 'node:test';
+import type { DebugProtocol } from '@vscode/debugprotocol';
 import { Client, programs, sleep, text } from './client.ts';
 
 let client: Client;
@@ -314,4 +315,123 @@ test('arrays are not read before they exist, and variables can be read after an 
     await d.stop();
     assert.equal(await d.evaluate('lv'), '50');
     assert.equal(await d.evaluate('a(2)'), '42');
+});
+
+/** Puts data breakpoints, replacing the ones there were. */
+async function watch(c: Client, ...names: string[]): Promise<DebugProtocol.Breakpoint[]> {
+    const breakpoints = [];
+    for (const name of names) {
+        const { dataId } = await c.request('dataBreakpointInfo', { name, frameId: 1 });
+        breakpoints.push({ dataId, accessType: 'write' });
+    }
+    return (await c.request('setDataBreakpoints', { breakpoints })).breakpoints;
+}
+
+/** Goes on until the program ends, and tells where it paused and why. */
+async function hits(c: Client, last = Infinity): Promise<string[]> {
+    const seen: string[] = [];
+    for (;;) {
+        await c.request('continue', { threadId: 1 });
+        const next = await c.event('stopped', 'terminated');
+        if (next.event === 'terminated') return seen;
+        const { event, frames } = await c.stop(Promise.resolve(next));
+        if (event.body.reason !== 'data breakpoint') return [...seen, `${event.body.reason} ${frames[0].line}`];
+        seen.push(`${frames[0].line}: ${event.body.description}`);
+        if (seen.length >= last) return seen;
+    }
+}
+
+test('pauses when a value of any type changes', async () => {
+    const c = open('watch.bas');
+    await c.launch({}, [13, 35]);
+    await c.stop();
+    const set = await watch(c, 'text', 'd', 's', 'big', 'f', 'bag(-1).size', 'bag(0).title', 'bag(0).label', 'flags(9)', 'floats(1)');
+    assert.ok(set.every(({ verified }) => verified));
+    assert.deepEqual(await hits(c), [
+        `16: text changed from "it's " + CHR$(34) + "quoted" + CHR$(34) to "it's " + CHR$(34) + "quoted" + CHR$(34) + CHR$(10)`,
+        '17: d changed from 0.1 to 0.10000000000000002',
+        '18: d changed from 0.10000000000000002 to 0.30000000000000004',
+        '19: s changed from 0.1 to 0.33333334',
+        '20: big changed from 9007199254740993 to 9007199254740994',
+        '21: f changed from 0.1 to 0.03333333333333333',
+        '23: bag(-1).size changed from 0 to 2.5',
+        '24: bag(0).title changed from "" to "new"',
+        '25: bag(0).label changed from ' + (await c.evaluate('bag(1).label')) + ' to "ab  "',
+        '27: flags(9) changed from 0 to -2',
+        '29: floats(1) changed from 0 to 2.5',
+        'breakpoint 35',
+    ]);
+});
+
+test('watched values: several at once, erased arrays, edits, and removal', async () => {
+    const c = open('watch.bas');
+    await c.launch({}, [13]);
+    await c.stop();
+    assert.equal((await c.request('dataBreakpointInfo', { name: 'grid', frameId: 1 })).dataId, null);
+    const [total, other] = await watch(c, 'total', 'other', 'grid(0)');
+    await c.request('setExpression', { expression: 'other', value: '50', frameId: 1 });
+    assert.deepEqual(await hits(c, 2), ['14: other changed from 50 to 1', '15: other changed from 1 to 2']);
+    await c.request('continue', { threadId: 1 });
+    const both = await c.stop();
+    assert.deepEqual(both.event.body.hitBreakpointIds, [total.id, other.id]);
+    assert.equal(both.event.body.description, 'total changed from 0 to 1, other changed from 2 to 3');
+    // the one that stays keeps its number
+    assert.deepEqual((await watch(c, 'total')).map(({ id }) => id), [total.id]);
+    const [, grid] = await watch(c, 'total', 'grid(0)');
+    assert.ok(grid.verified);
+    assert.deepEqual(await hits(c, 3), [
+        '31: grid(0) changed from 5 to 6',
+        '36: grid(0) changed from 0 to 7',
+        '50: total changed from 1 to 2',
+    ]);
+    await watch(c);
+    await c.request('continue', { threadId: 1 });
+    await c.event('terminated');
+});
+
+test('watched local variables, in each call of their procedure', async () => {
+    const c = open('watch.bas');
+    await c.launch({}, [46]);
+    await c.stop();
+    await c.setBreakpoints([]);
+    const [scope] = (await c.request('scopes', { frameId: 1 })).scopes;
+    const info = await c.request('dataBreakpointInfo', { name: 'steps', variablesReference: scope.variablesReference });
+    assert.equal(info.description, 'steps in SUB Count');
+    await c.request('setDataBreakpoints', { breakpoints: [{ dataId: info.dataId }] });
+    assert.deepEqual(await hits(c), [
+        '47: steps changed from 0 to 20',
+        '47: steps changed from 0 to 10',
+        '49: steps changed from 10 to 11',
+        // back in the first call
+        '49: steps changed from 20 to 21',
+        '47: steps changed from 0 to 10',
+        '49: steps changed from 10 to 11',
+    ]);
+});
+
+test('data breakpoints can be changed while the program runs, and hold long texts', async () => {
+    const c = open('watch.bas');
+    await c.launch({}, [39]);
+    await c.stop();
+    await watch(c, 'text');
+    const [first, second] = await hits(c, 2);
+    assert.match(first, /^40: text changed from .* to "x{59}…$/);
+    assert.match(second, /^41: text changed from "x{59}… to "x{59}…$/);
+    await client.close();
+
+    const d = open('multiline.bas');
+    await d.launch({}, [6]);
+    await d.stop();
+    const { dataId } = await d.request('dataBreakpointInfo', { name: 'n', frameId: 1 });
+    await d.setBreakpoints([]);
+    await d.request('continue', { threadId: 1 });
+    await d.request('setDataBreakpoints', { breakpoints: [{ dataId }] });
+    const { at, event } = await d.stop();
+    assert.equal(at, 'data breakpoint 7');
+    const [from, to] = /from (\d+) to (\d+)$/.exec(event.body.description!)!.slice(1).map(Number);
+    assert.equal(to, from + 1);
+    // removed while paused, then the program goes on
+    await d.request('setDataBreakpoints', { breakpoints: [] });
+    await d.request('continue', { threadId: 1 });
+    assert.equal((await d.event('stopped', 'terminated')).event, 'terminated');
 });

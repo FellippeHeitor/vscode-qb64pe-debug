@@ -60,21 +60,21 @@ export class Client {
         return body.breakpoints;
     }
 
-    /** Takes the next event of a kind, waiting for it if needed. */
-    async event(name: string): Promise<DebugProtocol.Event> {
+    /** Takes the next event of any of these kinds, waiting for it if needed. */
+    async event(...names: string[]): Promise<DebugProtocol.Event> {
         const take = async () => {
             for (;;) {
-                const index = this.events.findIndex((event) => event.event === name);
+                const index = this.events.findIndex(({ event }) => names.includes(event));
                 if (index >= 0) return this.events.splice(index, 1)[0];
                 await new Promise<void>((resolve) => this.waiting.push(resolve));
             }
         };
-        return within(take(), name);
+        return within(take(), names.join());
     }
 
     /** Waits for the next pause: "reason line", and the top frame. */
-    async stop(): Promise<{ at: string; frames: DebugProtocol.StackFrame[]; event: DebugProtocol.StoppedEvent }> {
-        const event = (await this.event('stopped')) as DebugProtocol.StoppedEvent;
+    async stop(stopped = this.event('stopped')): Promise<{ at: string; frames: DebugProtocol.StackFrame[]; event: DebugProtocol.StoppedEvent }> {
+        const event = (await stopped) as DebugProtocol.StoppedEvent;
         const { stackFrames } = await this.request('stackTrace', { threadId: 1 });
         return { at: `${event.body.reason} ${stackFrames[0].line}`, frames: stackFrames, event };
     }
@@ -154,6 +154,6 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
 
 function within<T>(promise: Promise<T>, what: string): Promise<T> {
     let timer: NodeJS.Timeout;
-    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`No answer: ${what}`)), 60_000)));
+    const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`No answer: ${what}`)), 30_000)));
     return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }

@@ -1,11 +1,11 @@
 $CONSOLE:ONLY
 $DEBUG
 ' Things to try:
-'   - set a breakpoint on line 14 and press F5
-'   - F11 stops at every statement of line 17, F10 goes over the whole line
+'   - set a breakpoint on line 16 and press F5
+'   - F11 stops at every statement of line 19, F10 goes over the whole line
 '   - right-click a line: Run to Cursor, Jump to Cursor
-'   - line 21 raises an error: the pause shows its text
-'   - while paused, change total in the Variables view, or point at a name
+'   - line 23 raises an error: the pause shows its text
+'   - while paused, right-click total in the Variables view: Set Value, Break on Value Change
 DIM SHARED total AS LONG
 DIM i AS LONG
 
