@@ -10,6 +10,6 @@ pid=$!
 for _ in $(seq 55); do kill -0 $pid 2>/dev/null || break; sleep 1; done
 kill $pid 2>/dev/null && echo "Took too long"
 wait $pid; status=$?
-grep -A4 -E 'HOST TEST PASSED|^(Assertion)?Error' "$profile/log" | cut -c1-600
+grep -A14 -E 'HOST TEST PASSED|^(Assertion)?Error' "$profile/log" | cut -c1-600
 rm -rf "$profile"
 exit $status

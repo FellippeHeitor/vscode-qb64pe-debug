@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { registerEditorFeatures } from './editor.ts';
 import { QB64Session } from './session.ts';
 
 const TYPE = 'qb64pe';
@@ -8,6 +9,7 @@ const SETTING = 'qb64pe-debug.compilerPath';
 export function activate(context: vscode.ExtensionContext): void {
     const launcher = path.join(context.extensionPath, 'dist', 'launcher.js');
     context.subscriptions.push(
+        ...registerEditorFeatures(TYPE),
         vscode.debug.registerDebugConfigurationProvider(TYPE, { resolveDebugConfiguration, resolveDebugConfigurationWithSubstitutedVariables }),
         vscode.debug.registerDebugConfigurationProvider(
             TYPE,

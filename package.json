@@ -15,7 +15,12 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onDebugResolve:qb64pe",
-    "onDebugDynamicConfigurations:qb64pe"
+    "onDebugDynamicConfigurations:qb64pe",
+    "onLanguage:vb",
+    "onLanguage:qb64",
+    "onLanguage:QB64",
+    "onLanguage:qb64pe",
+    "onLanguage:QB64PE"
   ],
   "contributes": {
     "breakpoints": [
