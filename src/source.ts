@@ -106,6 +106,20 @@ export class ProgramSource {
         return this.procedures[a - 1] === this.procedures[b - 1];
     }
 
+    /** Variables a procedure gets from the main module with SHARED, in capitals. */
+    sharedNames(line: number): Set<string> {
+        const names = new Set<string>();
+        this.lines.forEach((text, index) => {
+            const shared = /^\s*SHARED\s+(?:AS\s+(?:_UNSIGNED\s+)?\w+\s+)?([^':]*)/i.exec(text);
+            if (!shared || !this.sameProcedure(index + 1, line)) return;
+            for (const part of shared[1].replace(/\([^)]*\)/g, '').split(',')) {
+                const name = /^\s*([\w.]+)/.exec(part);
+                if (name) names.add(name[1].toUpperCase());
+            }
+        });
+        return names;
+    }
+
     /**
      * Where a breakpoint asked for at this line stops, in the compiler's
      * numbering: the line itself, or the next one that has code.
@@ -147,13 +161,4 @@ export class ProgramSource {
 function wholeLine(text: string): [number, number] {
     const end = text.trimEnd().length;
     return [Math.min(text.length - text.trimStart().length, end), end];
-}
-
-/** Reads the lines with a checkpoint from the C++ code the compiler wrote. */
-export function readStoppableLines(generatedCode: string): Set<number> | undefined {
-    const lines = new Set<number>();
-    for (const match of generatedCode.matchAll(/VWATCH_LINENUMBER= ?(\d+);/g)) {
-        if (Number(match[1]) > 0) lines.add(Number(match[1]));
-    }
-    return lines.size > 0 ? lines : undefined;
 }

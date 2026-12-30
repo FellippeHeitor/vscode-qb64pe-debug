@@ -33,6 +33,23 @@ export interface Handshake {
     paused: boolean;
 }
 
+/** Where a value is in the program. */
+export interface Place {
+    scope: string;
+    slot: number;
+    /** Empty if the variable isn't an array. */
+    indexes: number[];
+    /** Size of the array's elements if they're of a TYPE, or else 0. */
+    elementSize: number;
+    member: boolean;
+    offset: number;
+    size: number;
+    type: string;
+}
+
+/** The program doesn't answer what it finds invalid. */
+const REPLY_TIMEOUT = 3000;
+
 export function int32(value: number): Buffer {
     const bytes = Buffer.alloc(4);
     bytes.writeInt32LE(value);
@@ -103,6 +120,8 @@ export class ProgramLink extends EventEmitter {
     private pendingStop?: Omit<Stop, 'frames' | 'sub'> & { sub?: string };
     private statement?: number;
     private errorText?: string;
+    private nextRequest = 1;
+    private readonly requests = new Map<number, (value: Buffer | undefined) => void>();
 
     /** Starts listening and returns the port. */
     async listen(): Promise<number> {
@@ -128,7 +147,10 @@ export class ProgramLink extends EventEmitter {
                 socket.setNoDelay(true);
                 socket.on('data', (data) => this.receive(data));
                 socket.on('error', () => socket.destroy());
-                socket.on('close', () => this.emit('close'));
+                socket.on('close', () => {
+                    this.dropRequests();
+                    this.emit('close');
+                });
                 resolve();
             });
         });
@@ -148,6 +170,48 @@ export class ProgramLink extends EventEmitter {
     send(command: string, value?: Buffer | number): void {
         if (!this.socket || this.socket.destroyed) return;
         this.socket.write(encode(command, typeof value === 'number' ? int32(value) : value));
+    }
+
+    /** The bytes of a value. Only while paused. */
+    read(place: Place): Promise<Buffer> {
+        return this.request((id) => this.send(`get ${kind(place.scope)} var`, encodePlace(place, id, false)));
+    }
+
+    /** Only while paused. There's no reply: read it again to see the result. */
+    write(place: Place, value: Buffer): void {
+        const length = Buffer.alloc(2);
+        length.writeInt16LE(value.length);
+        this.send(`set ${kind(place.scope)} address`, Buffer.concat([encodePlace(place, 0, true), length, value]));
+    }
+
+    /** Lower and upper bounds of an array, or none if it doesn't exist yet. */
+    async bounds(scope: string, slot: number, dimensions: number): Promise<[number, number][]> {
+        const reply = await this.request((id) =>
+            this.send(`get ${kind(scope)} bounds`, Buffer.concat([...[id, slot, dimensions].map(int32), Buffer.from(scope, 'latin1')])),
+        );
+        const bounds: [number, number][] = [];
+        for (let i = 0; i + 16 <= reply.length; i += 16) {
+            bounds.push([Number(reply.readBigInt64LE(i)), Number(reply.readBigInt64LE(i + 8))]);
+        }
+        return bounds;
+    }
+
+    private request(send: (id: number) => void): Promise<Buffer> {
+        return new Promise((resolve, reject) => {
+            const id = this.nextRequest++;
+            const timer = setTimeout(() => this.requests.get(id)?.(undefined), REPLY_TIMEOUT);
+            this.requests.set(id, (value) => {
+                clearTimeout(timer);
+                this.requests.delete(id);
+                if (value) resolve(value);
+                else reject(new Error('(not available)'));
+            });
+            send(id);
+        });
+    }
+
+    private dropRequests(): void {
+        for (const done of [...this.requests.values()]) done(undefined);
     }
 
     /** Lets the program go on by itself. */
@@ -203,6 +267,13 @@ export class ProgramLink extends EventEmitter {
                     this.emit('stop', { ...stop, frames: buildFrames(value.toString('latin1'), stop.line) } as Stop);
                 }
                 break;
+            case 'address read':
+                // index, array index, member and our request, then the value
+                if (value.length >= 16) this.requests.get(value.readInt32LE(12))?.(value.subarray(16));
+                break;
+            case 'array bounds':
+                this.requests.get(value.readInt32LE(0))?.(value.subarray(4));
+                break;
             case 'enter input':
                 this.emit('input', true);
                 break;
@@ -225,4 +296,31 @@ export class ProgramLink extends EventEmitter {
         this.statement = undefined;
         this.errorText = undefined;
     }
+}
+
+const kind = (scope: string) => (scope === '' ? 'global' : 'local');
+
+function encodePlace(place: Place, id: number, writing: boolean): Buffer {
+    const text = (value: string) => {
+        const length = Buffer.alloc(2);
+        length.writeInt16LE(value.length);
+        return Buffer.concat([length, Buffer.from(value, 'latin1')]);
+    };
+    const member = int32(place.member ? 1 : 0);
+    return Buffer.concat([
+        int32(0), // the IDE's number for the variable
+        Buffer.from([place.indexes.length > 0 ? 0xff : 0]),
+        int32(0), // its line, for a check that asking for the bounds replaces
+        int32(place.slot),
+        int32(place.indexes.length * 4),
+        ...place.indexes.map(int32),
+        int32(place.elementSize),
+        ...(writing ? [member] : []),
+        member,
+        int32(place.offset),
+        int32(place.size),
+        int32(id),
+        text(place.scope),
+        text(place.type),
+    ]);
 }

@@ -7,7 +7,7 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 
 const root = path.resolve(__dirname, '../..');
 export const programs = path.join(root, 'test/programs');
-export const compiler = process.env.QB64PE ?? path.join(os.homedir(), 'git/QB64pe/qb64pe_debugfix7');
+export const compiler = process.env.QB64PE ?? path.join(os.homedir(), 'git/QB64pe/qb64pe_symbols');
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-debug-'));
 process.on('exit', () => fs.rmSync(out, { recursive: true, force: true }));
 
@@ -82,6 +82,19 @@ export class Client {
     async do(command: string, args: object = {}): Promise<string> {
         await this.request(command, { threadId: 1, ...args });
         return (await this.stop()).at;
+    }
+
+    async evaluate(expression: string, frameId = 1): Promise<string> {
+        return (await this.request('evaluate', { expression, frameId, context: 'watch' })).result;
+    }
+
+    /** The variables in each scope of a frame. */
+    async variables(frameId: number): Promise<Record<string, DebugProtocol.Variable[]>> {
+        const result: Record<string, DebugProtocol.Variable[]> = {};
+        for (const scope of (await this.request('scopes', { frameId })).scopes) {
+            result[scope.name] = (await this.request('variables', { variablesReference: scope.variablesReference })).variables;
+        }
+        return result;
     }
 
     output(category?: string): string {

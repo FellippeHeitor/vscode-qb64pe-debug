@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { readStoppableLines } from './source.ts';
+import { parseSymbols, type Symbols } from './symbols.ts';
 
 export interface CompileOptions {
     compiler: string;
@@ -15,11 +17,15 @@ export interface CompileResult {
     log: string;
     /** Line of the main file the compiler complained about. */
     errorLine?: number;
-    stoppable?: Set<number>;
+    /** Missing if the compiler can't write them, or without $DEBUG. */
+    symbols?: Symbols;
+    /** The compiler can write a symbol file. */
+    symbolSupport?: boolean;
 }
 
 // Builds share the compiler's temporary folder, so only one runs at a time.
 let queue: Promise<unknown> = Promise.resolve();
+const symbolSupport = new Map<string, boolean>();
 
 export function compile(options: CompileOptions, signal: AbortSignal): Promise<CompileResult> {
     const result = queue.then(() => run(options, signal));
@@ -37,15 +43,17 @@ async function run(options: CompileOptions, signal: AbortSignal): Promise<Compil
     // on macOS the compiler also writes a script that opens the program in Terminal
     const script = options.output + '_start.command';
     const hadScript = fs.existsSync(script);
-    const started = Date.now();
+    const withSymbols = await writesSymbols(options.compiler, root, signal);
+    const symbolFile = path.join(os.tmpdir(), `qb64pe-${randomUUID()}.json`);
 
     const { code, log } = await execute(
         options.compiler,
-        [...options.args, '-m', '-q', '-x', options.program, '-o', options.output],
+        [...options.args, '-m', '-q', '-x', options.program, '-o', options.output, ...(withSymbols ? ['-d', symbolFile] : [])],
         root,
         signal,
     );
     if (process.platform === 'darwin' && !hadScript) fs.rmSync(script, { force: true });
+    const symbols = readSymbols(symbolFile);
     if (signal.aborted) return { ok: false, log: 'Cancelled.' };
 
     const ok = code === 0 && fs.existsSync(options.output);
@@ -54,7 +62,8 @@ async function run(options: CompileOptions, signal: AbortSignal): Promise<Compil
         ok,
         log: log.trim(),
         errorLine: !ok && line ? Number(line[1]) : undefined,
-        stoppable: ok ? stoppableLines(root, started) : undefined,
+        symbols: ok ? symbols : undefined,
+        symbolSupport: withSymbols,
     };
 }
 
@@ -105,23 +114,24 @@ function tempFolders(root: string): string[] {
     }
 }
 
-/**
- * Reads the code this run generated: main0.txt for the main module, and one
- * more file per procedure. Their dates don't tell which are current, since the
- * compiler leaves them alone if they wouldn't change, and there may be more
- * left over from other programs. But the object file is always new, as it was
- * deleted before compiling, and the list of what went into it is next to it.
- */
-function stoppableLines(root: string, started: number): Set<number> | undefined {
-    const time = (folder: string) => fs.statSync(path.join(folder, 'qbx.o'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    const folder = tempFolders(root).find((candidate) => time(candidate) >= started);
-    if (!folder) return undefined;
+/** Whether the compiler can write a symbol file. Asked once per version. */
+async function writesSymbols(compiler: string, root: string, signal: AbortSignal): Promise<boolean> {
+    const key = `${compiler}:${fs.statSync(compiler).mtimeMs}`;
+    let answer = symbolSupport.get(key);
+    if (answer === undefined) {
+        const { log } = await execute(compiler, ['-h'], root, signal);
+        answer = /^\s*-d <symbol file>/m.test(log);
+        if (!signal.aborted) symbolSupport.set(key, answer);
+    }
+    return answer;
+}
+
+function readSymbols(file: string): Symbols | undefined {
     try {
-        const list = fs.readFileSync(path.join(folder, 'qbx.o.d'), 'utf8');
-        const files = new Set(list.match(/\bmain\d+\.txt\b/g));
-        return readStoppableLines([...files].map((name) => fs.readFileSync(path.join(folder, name), 'latin1')).join('\n'));
+        return parseSymbols(fs.readFileSync(file, 'utf8'));
     } catch {
-        // without the list, breakpoints are taken as they come
         return undefined;
+    } finally {
+        fs.rmSync(file, { force: true });
     }
 }

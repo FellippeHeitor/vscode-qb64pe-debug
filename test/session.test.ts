@@ -167,3 +167,151 @@ test('leaves nothing but the executable behind', async () => {
     assert.deepEqual(fs.readdirSync(folder), ['my program']);
     fs.rmSync(folder, { recursive: true });
 });
+
+test('shows the variables of each scope', async () => {
+    const c = open('variables.bas');
+    await c.launch({}, [31, 44]);
+    await c.stop();
+    const main = await c.variables(1);
+    assert.deepEqual(Object.keys(main), ['Main module']);
+    const values = Object.fromEntries(main['Main module'].map((v) => [v.name, v.value]));
+    assert.deepEqual(values, {
+        total: '0',
+        names: 'STRING(1 TO 3)',
+        hero: 'Player',
+        crowd: 'Player(0 TO 2)',
+        b: '-5',
+        ub: '250',
+        i: '-1234',
+        big: '9007199254740993',
+        s: '1.5',
+        d: '0.1',
+        f: '2.25',
+        bits: '-7',
+        text: '"say " + CHR$(34) + "hi" + CHR$(34) + CHR$(10) + "bye"',
+        fixed: '"abc  "',
+        count: '7',
+        implied: '3.5',
+        grid: 'LONG(-1 TO 1, 5 TO 8)',
+        flags: '_UNSIGNED _BIT * 3(0 TO 20)',
+        later: '0',
+    });
+
+    await c.request('continue', { threadId: 1 });
+    await c.stop();
+    const inside = await c.variables(1);
+    assert.deepEqual(inside['Locals'].map((v) => `${v.name}=${v.value}`), [
+        'p=Player', 'g=LONG(-1 TO 1, 5 TO 8)', 'amount=5', 'calls=1', 'total2=10', 'inner=SINGLE(0 TO 3)',
+    ]);
+    assert.deepEqual(inside['Shared'].map((v) => v.name), ['total', 'names']);
+    // the caller's variables can be read from inside
+    assert.equal(await c.evaluate('text', 2), values.text);
+    await assert.rejects(c.evaluate('text', 1), /no variable text/);
+    assert.equal(await c.evaluate('g(1, 8)', 1), '14');
+    assert.equal(await c.evaluate('p.title', 1), '"Sir"');
+});
+
+test('opens arrays and TYPEs, and evaluates expressions', async () => {
+    const c = open('variables.bas');
+    await c.launch({}, [31]);
+    await c.stop();
+    const [scope] = (await c.request('scopes', { frameId: 1 })).scopes;
+    const children = async (parent: any, page = {}) =>
+        (await c.request('variables', { variablesReference: parent.variablesReference, ...page })).variables as any[];
+    const main = await children(scope);
+    const find = (list: any[], name: string) => list.find((v) => v.name === name);
+    const text = (list: any[]) => list.map((v) => `${v.name}=${v.value}`).join(' ');
+
+    assert.equal(text(await children(find(main, 'names'))), '(1)="Ann" (2)="" (3)="Zed"');
+    const grid = await children(find(main, 'grid'));
+    assert.equal(text(grid), '(-1)=LONG(5 TO 8) (0)=LONG(5 TO 8) (1)=LONG(5 TO 8)');
+    const row = await children(grid[2]);
+    assert.equal(text(row), '(5)=12 (6)=0 (7)=0 (8)=14');
+    assert.equal(row[3].evaluateName, 'grid(1, 8)');
+    assert.equal(text(await children(find(main, 'flags'), { start: 19, count: 2 })), '(19)=0 (20)=6');
+    const hero = await children(find(main, 'hero'));
+    assert.equal(text(hero), 'label="hero  " title="Sir" at=Point score=INTEGER(1 TO 3) speed=2.5');
+    assert.equal(text(await children(find(hero, 'at'))), 'x=3 y=70000');
+    assert.equal(text(await children(find(hero, 'score'))), '(1)=10 (2)=0 (3)=30');
+    const crowd = await children(find(main, 'crowd'));
+    assert.equal(text(await children(crowd[2])), 'label="hero  " title="Lady" at=Point score=INTEGER(1 TO 3) speed=2.5');
+
+    for (const [expression, value] of [
+        ['CROWD(2).at.y', '80000'],
+        ['crowd(2).title', '"Lady"'],
+        ['crowd(count% - 5).score(3)', '30'],
+        ['names$(3)', '"Zed"'],
+        ['grid(-1, 6)', '13'],
+        ['flags(0)', '5'],
+    ]) {
+        assert.equal(await c.evaluate(expression), value, expression);
+    }
+    await assert.rejects(c.evaluate('grid(2, 5)'), /out of bounds/);
+    await assert.rejects(c.evaluate('hero.nothing'), /no member/);
+    await assert.rejects(c.evaluate('count + 1'), /Only variables/);
+
+    await c.setBreakpoints([35]);
+    await c.do('continue');
+    assert.equal(await c.evaluate('grid'), 'LONG(1 TO 2, 1 TO 2)');
+});
+
+test('changes variables', async () => {
+    const c = open('variables.bas');
+    await c.launch({}, [31]);
+    await c.stop();
+    for (const [expression, value, shown = value] of [
+        ['total', '&H10', '16'],
+        ['b', '-1'],
+        ['d', '1.25'],
+        ['f', '-0.5'],
+        ['bits', '15'],
+        ['implied', '9.5'],
+        ['big', '-9007199254740993'],
+        ['text', '"a much longer text than there was before, to be sure"'],
+        ['fixed', '"xy"', '"xy   "'],
+        ['names(2)', '"Bob"'],
+        ['grid(1, 8)', '99'],
+        ['flags(20)', '1'],
+        ['hero.label', '"ab"', '"ab    "'],
+        ['hero.title', '"Dame"'],
+        ['hero.at.y', '5'],
+        ['hero.score(2)', '-20'],
+        ['crowd(2).title', '"Queen"'],
+        ['crowd(1).speed', '0.125'],
+        ['crowd(2).score(3)', '33'],
+    ]) {
+        assert.equal((await c.request('setExpression', { expression, value, frameId: 1 })).value, shown, expression);
+    }
+    // the neighbours are as they were
+    for (const [expression, value] of [
+        ['hero.at.x', '3'], ['hero.score(1)', '10'], ['hero.score(3)', '30'], ['hero.speed', '2.5'], ['crowd(2).label', '"hero  "'],
+        ['flags(19)', '0'], ['ub', '250'], ['names(1)', '"Ann"'], ['names(3)', '"Zed"'],
+    ]) {
+        assert.equal(await c.evaluate(expression), value, expression);
+    }
+    const [scope] = (await c.request('scopes', { frameId: 1 })).scopes;
+    const { variables } = await c.request('variables', scope);
+    const grid = variables.find((v: any) => v.name === 'grid');
+    const row = (await c.request('variables', grid)).variables[2];
+    const set = { variablesReference: row.variablesReference, name: '(5)', value: '55' };
+    assert.equal((await c.request('setVariable', set)).value, '55');
+    await assert.rejects(c.request('setVariable', { ...set, value: 'x' }), /whole number/);
+
+    await c.request('continue', { threadId: 1 });
+    await c.event('terminated');
+    assert.match(c.output('stdout'), /to be sureDame 5 +99 Bob-1 +1\.25 xy   \| 9\.5/);
+});
+
+test('arrays are not read before they exist, and variables can be read after an error', async () => {
+    const c = open('variables.bas');
+    await c.launch({ stopOnEntry: true });
+    await c.stop();
+    assert.equal(await c.evaluate('grid'), '(not dimensioned yet)');
+    await assert.rejects(c.evaluate('grid(1, 5)'), /not dimensioned/);
+    await client.close();
+    const d = open('unhandled.bas');
+    await d.launch();
+    await d.stop();
+    assert.equal(await d.evaluate('lv'), '50');
+    assert.equal(await d.evaluate('a(2)'), '42');
+});

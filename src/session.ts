@@ -15,9 +15,12 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { compile } from './compiler.ts';
+import { Inspector, type Item, type Scope as VariableScope } from './inspector.ts';
 import { ProgramLink, type Stop } from './protocol.ts';
 import { ProgramSource } from './source.ts';
+import type { Symbols } from './symbols.ts';
 import { startCaptured, startInTerminal, type Env, type Target } from './target.ts';
+import { hostFloatFormat } from './values.ts';
 
 export interface LaunchArguments extends DebugProtocol.LaunchRequestArguments {
     program: string;
@@ -38,9 +41,13 @@ interface Breakpoint {
     line?: number;
 }
 
+type Container = { scope: VariableScope; shared: boolean } | Item;
+
 const THREAD = 1;
 /** The program itself gives up connecting after 10 seconds. */
 const CONNECT_TIMEOUT = 30_000;
+/** Longer texts are cut when listed. Copying a value gets all of it. */
+const MAX_TEXT = 2000;
 
 type Expected = 'entry' | 'step' | 'pause' | 'goto' | 'run';
 
@@ -65,6 +72,10 @@ export class QB64Session extends DebugSession {
     private expected: Expected = 'run';
     private waitingForInput = false;
     private connected = false;
+    private symbols?: Symbols;
+    private inspector?: Inspector;
+    /** What each variablesReference given since the last pause opens. */
+    private containers: Container[] = [];
     private ended = false;
 
     /** launcher is the path of the built launcher.js */
@@ -81,6 +92,10 @@ export class QB64Session extends DebugSession {
             supportsGotoTargetsRequest: true,
             supportsExceptionInfoRequest: true,
             supportTerminateDebuggee: true,
+            supportsEvaluateForHovers: true,
+            supportsSetVariable: true,
+            supportsSetExpression: true,
+            supportsClipboardContext: true,
         };
         this.sendResponse(response);
     }
@@ -154,7 +169,11 @@ export class QB64Session extends DebugSession {
         }
         if (result.log) this.print(result.log + '\n');
 
-        source.stoppable = result.stoppable;
+        this.symbols = result.symbols;
+        source.stoppable = result.symbols && new Set(result.symbols.lines);
+        if (!args.noDebug && !result.symbolSupport) {
+            this.print("This version of QB64pe can't write debug symbols, so variables aren't available.\n");
+        }
         this.compiled = true;
         for (const breakpoint of this.breakpoints) {
             breakpoint.line = source.stoppableLine(breakpoint.requested);
@@ -219,6 +238,7 @@ export class QB64Session extends DebugSession {
             throw new UserError("The program didn't connect to the debugger. Check that its $DEBUG line isn't inside an $IF block that is left out.");
         }
         this.connected = true;
+        if (this.symbols) this.inspector = new Inspector(link, this.symbols, hostFloatFormat());
         this.expected = args.stopOnEntry ? 'entry' : 'run';
         link.handshake({
             // with some room, as the program doesn't check line numbers against it
@@ -262,6 +282,7 @@ export class QB64Session extends DebugSession {
     private stopped(stop: Stop): void {
         const expected = this.expected;
         this.pausedAt = stop;
+        this.containers = [];
         this.expected = 'run';
 
         let reason: string;
@@ -465,9 +486,140 @@ export class QB64Session extends DebugSession {
         this.sendResponse(response);
     }
 
-    protected override scopesRequest(response: DebugProtocol.ScopesResponse): void {
-        response.body = { scopes: [] };
+    /** The place in the program that a frame stands for. */
+    private scopeOf(frameId = 1): VariableScope | undefined {
+        const { pausedAt: stop, source } = this;
+        const frame = stop?.frames[frameId - 1];
+        if (!stop || !source || !frame) return undefined;
+        const current = frameId === 1;
+        // only the paused procedure's internal name is known, but callers can still see what is shared
+        const sub = current ? stop.sub : frame.name;
+        return { sub, current: current || sub === '', sharedNames: sub ? source.sharedNames(frame.line) : new Set() };
+    }
+
+    private contain(container: Container): number {
+        return this.containers.push(container);
+    }
+
+    protected override scopesRequest(response: DebugProtocol.ScopesResponse, args: DebugProtocol.ScopesArguments): void {
+        const scope = this.inspector && this.scopeOf(args.frameId);
+        const scopes: DebugProtocol.Scope[] = [];
+        if (scope) {
+            if (scope.sub === '') {
+                scopes.push({ name: 'Main module', variablesReference: this.contain({ scope, shared: false }), expensive: false });
+            } else {
+                if (scope.current) {
+                    const variablesReference = this.contain({ scope, shared: false });
+                    scopes.push({ name: 'Locals', presentationHint: 'locals', variablesReference, expensive: false });
+                }
+                scopes.push({ name: 'Shared', variablesReference: this.contain({ scope, shared: true }), expensive: false });
+            }
+        }
+        response.body = { scopes };
         this.sendResponse(response);
+    }
+
+    protected override async variablesRequest(
+        response: DebugProtocol.VariablesResponse,
+        args: DebugProtocol.VariablesArguments,
+    ): Promise<void> {
+        await this.answer(response, async (inspector) => {
+            const items = await this.itemsIn(inspector, args.variablesReference, args.start, args.count);
+            response.body = { variables: await Promise.all(items.map((item) => this.describeItem(inspector, item))) };
+        });
+    }
+
+    protected override async setVariableRequest(
+        response: DebugProtocol.SetVariableResponse,
+        args: DebugProtocol.SetVariableArguments,
+    ): Promise<void> {
+        await this.answer(response, async (inspector) => {
+            const container = this.containers[args.variablesReference - 1];
+            // an array may have too many elements to go through them all
+            const first = container && 'bounds' in container && container.bounds?.[0][0];
+            const range = typeof first === 'number' ? ([Number(args.name.slice(1, -1)) - first, 1] as const) : [];
+            const items = await this.itemsIn(inspector, args.variablesReference, ...range);
+            const item = items.find(({ name }) => name === args.name);
+            if (!item) throw new Error(`There is no ${args.name} here`);
+            await inspector.change(item, args.value);
+            response.body = { value: await inspector.show(item), type: item.type };
+        });
+    }
+
+    protected override async setExpressionRequest(
+        response: DebugProtocol.SetExpressionResponse,
+        args: DebugProtocol.SetExpressionArguments,
+    ): Promise<void> {
+        await this.answer(response, async (inspector) => {
+            const item = await inspector.evaluate(args.expression, this.scopeFor(args.frameId));
+            await inspector.change(item, args.value);
+            response.body = { value: await inspector.show(item), type: item.type };
+        });
+    }
+
+    protected override async evaluateRequest(
+        response: DebugProtocol.EvaluateResponse,
+        args: DebugProtocol.EvaluateArguments,
+    ): Promise<void> {
+        await this.answer(
+            response,
+            async (inspector) => {
+                const item = await inspector.evaluate(args.expression, this.scopeFor(args.frameId));
+                const { value, ...rest } = await this.describeItem(inspector, item, args.context === 'clipboard');
+                response.body = { ...rest, result: value };
+            },
+        );
+    }
+
+    /** Sends the response once it's filled in, or the reason why it can't be. */
+    private async answer(response: DebugProtocol.Response, fill: (inspector: Inspector) => Promise<void>): Promise<void> {
+        let problem: string | undefined;
+        if (!this.pausedAt) problem = 'The program is not paused.';
+        else if (!this.inspector) problem = "This version of QB64pe can't write debug symbols.";
+        else {
+            try {
+                await fill(this.inspector);
+            } catch (error) {
+                problem = (error as Error).message;
+            }
+        }
+        if (problem === undefined) this.sendResponse(response);
+        else this.sendErrorResponse(response, { id: 3, format: '{text}', variables: { text: problem }, showUser: false });
+    }
+
+    private scopeFor(frameId?: number): VariableScope {
+        const scope = this.scopeOf(frameId);
+        if (!scope) throw new Error('The program is not paused there.');
+        return scope;
+    }
+
+    private async itemsIn(inspector: Inspector, reference: number, start?: number, count?: number): Promise<Item[]> {
+        const container = this.containers[reference - 1];
+        if (!container) return [];
+        if ('scope' in container) return container.shared ? inspector.shared(container.scope) : inspector.locals(container.scope);
+        // a count of 0 means all of them
+        return inspector.children(container, start, count || undefined);
+    }
+
+    private async describeItem(inspector: Inspector, item: Item, whole = false): Promise<DebugProtocol.Variable> {
+        let value: string;
+        try {
+            value = await inspector.show(item);
+        } catch (error) {
+            value = (error as Error).message;
+        }
+        if (!whole && value.length > MAX_TEXT) value = value.slice(0, MAX_TEXT) + '…';
+        const { named, indexed } = inspector.count(item);
+        return {
+            name: item.name,
+            value,
+            type: item.type,
+            evaluateName: item.path,
+            variablesReference: named + indexed > 0 ? this.contain(item) : 0,
+            namedVariables: named || undefined,
+            indexedVariables: indexed || undefined,
+            presentationHint: item.bounds || item.udt || item.unavailable ? { attributes: ['readOnly'] } : undefined,
+        };
     }
 
     protected override exceptionInfoRequest(response: DebugProtocol.ExceptionInfoResponse): void {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildFrames, Decoder, encode, int32 } from '../src/protocol.ts';
-import { findStatement, ProgramSource, readStoppableLines } from '../src/source.ts';
+import { findStatement, ProgramSource } from '../src/source.ts';
+import { decode, encode as toBytes, type FloatFormat } from '../src/values.ts';
 
 const statement = (text: string, separators: number) => {
     const found = findStatement(text, separators);
@@ -53,8 +54,52 @@ test('procedures are told apart, declarations are not procedures', () => {
     assert.ok(source.sameProcedure(5, 7));
 });
 
-test('checkpoints are read from the generated code', () => {
-    const code = '*__LONG_VWATCH_LINENUMBER= 5; x\n*__LONG_VWATCH_LINENUMBER= 0; *__LONG_VWATCH_LINENUMBER= -4; *__LONG_VWATCH_LINENUMBER=-2;';
-    assert.deepEqual([...readStoppableLines(code)!], [5]);
-    assert.equal(readStoppableLines('nothing'), undefined);
+test('values survive the trip to bytes and back', () => {
+    const cases: [string, string, string?][] = [
+        ['_BYTE', '-128'],
+        ['_UNSIGNED _BYTE', '255'],
+        ['INTEGER', '&HFF', '255'],
+        ['LONG', '-2147483648'],
+        ['_UNSIGNED LONG', '4294967295'],
+        ['_INTEGER64', '9223372036854775807'],
+        ['_UNSIGNED _OFFSET', '18446744073709551615'],
+        ['_BIT', '-1'],
+        ['_UNSIGNED _BIT * 40', '1099511627775'],
+        ['SINGLE', '.1', '0.1'],
+        ['SINGLE', '16777216'],
+        ['DOUBLE', '1D-3', '0.001'],
+        ['DOUBLE', '1.5E+300'],
+        ['STRING', '"a" + CHR$(34) + "b"'],
+        ['STRING', 'no quotes', '"no quotes"'],
+        ['STRING', '""'],
+        ['STRING * 4', '"ab"', '"ab  "'],
+        ['STRING', '"ação"'],
+    ];
+    for (const [type, text, shown = text] of cases) {
+        assert.equal(decode(type, toBytes(type, text, 8, 'x87'), 8, 'x87'), shown, `${type} ${text}`);
+    }
+    for (const float of ['double', 'x87', 'quad'] as FloatFormat[]) {
+        for (const text of ['0', '-2.25', '0.1', '1E-300', '1.7976931348623157E+308']) {
+            assert.equal(decode('_FLOAT', toBytes('_FLOAT', text, 8, float), 8, float), text, `${float} ${text}`);
+        }
+    }
+    // 1 as an x87 processor stores it
+    assert.equal(decode('_FLOAT', Buffer.from('0000000000000080ff3f000000000000', 'hex'), 8, 'x87'), '1');
+});
+
+test('values that do not fit are refused', () => {
+    const refuse = (type: string, text: string, reason: RegExp) => assert.throws(() => toBytes(type, text, 8, 'x87'), reason);
+    refuse('_BYTE', '128', /-128 to 127/);
+    refuse('_UNSIGNED INTEGER', '-1', /0 to 65535/);
+    refuse('LONG', '1.5', /whole number/);
+    refuse('LONG', '&B12', /whole number/);
+    refuse('DOUBLE', 'x', /not a number/);
+    refuse('STRING * 2', '"abc"', /can't hold/);
+    refuse('STRING', '"abc', /in quotes/);
+});
+
+test('names in SHARED statements are found', () => {
+    const source = new ProgramSource('SUB a\nSHARED x, list() AS LONG, y$\nSHARED AS LONG z\nEND SUB\nSUB b\nEND SUB');
+    assert.deepEqual([...source.sharedNames(1)], ['X', 'LIST', 'Y', 'Z']);
+    assert.equal(source.sharedNames(5).size, 0);
 });

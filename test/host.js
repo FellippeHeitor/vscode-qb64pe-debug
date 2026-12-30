@@ -32,6 +32,10 @@ exports.run = async () => {
     assert.ok(await vscode.debug.startDebugging(undefined, process.env.EMPTY_CONFIG ? {} : { type: 'qb64pe', request: 'launch', name: 'demo', program: file }));
     assert.equal((await next('stopped')).reason, 'breakpoint');
     assert.equal(await top(), 'Main module:14');
+    const session = vscode.debug.activeDebugSession;
+    const { scopes } = await session.customRequest('scopes', { frameId: 1 });
+    const { variables } = await session.customRequest('variables', scopes[0]);
+    assert.deepEqual(variables.map((variable) => variable.name), ['total', 'i', 'who']);
     await vscode.commands.executeCommand('workbench.action.debug.stepOver');
     await next('stopped');
     await vscode.commands.executeCommand('workbench.action.debug.stepInto');
