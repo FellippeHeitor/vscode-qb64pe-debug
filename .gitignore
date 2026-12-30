@@ -4,3 +4,5 @@ dist/
 test/out/
 sample/.vscode/settings.json
 sample/demo
+sample/test
+*_start.command
