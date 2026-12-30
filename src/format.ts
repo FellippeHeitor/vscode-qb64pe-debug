@@ -25,6 +25,14 @@ export interface Correction {
 const spelling = new Map(keywords.map((word) => [word.toUpperCase(), word]));
 const fixed = new Map(constants.map((word) => [word.toUpperCase(), word]));
 
+export const isKeyword = (word: string) => spelling.has(word.toUpperCase()) || fixed.has(word.toUpperCase());
+
+/** A keyword in the chosen style. Constants such as _TRUE are always the same. */
+export function spell(word: string, style: Style): string {
+    if (fixed.has(word.toUpperCase())) return fixed.get(word.toUpperCase())!;
+    return style === 'UPPERCASE' ? word.toUpperCase() : style === 'lowercase' ? word.toLowerCase() : word;
+}
+
 const NEVER = /(?!)/;
 
 /** Names a program can give its variables: keywords only after these words of the statement. */
@@ -110,7 +118,8 @@ export function findCorrections(lines: readonly string[], first: number, last: n
 const STARTS = /^\s*(SUB|FUNCTION)\s+\w/i;
 const ENDS = /^\s*END\s+(SUB|FUNCTION)\b/i;
 
-function procedureAt(lines: readonly string[], line: number): number | undefined {
+/** First line of the procedure that a line is in, but not of one that starts there. */
+export function procedureAt(lines: readonly string[], line: number): number | undefined {
     for (let above = line - 1; above >= 0; above--) {
         if (ENDS.test(lines[above])) return undefined;
         if (STARTS.test(lines[above])) return above;
@@ -118,7 +127,7 @@ function procedureAt(lines: readonly string[], line: number): number | undefined
     return undefined;
 }
 
-function isInType(lines: readonly string[], line: number): boolean {
+export function isInType(lines: readonly string[], line: number): boolean {
     for (let above = line - 1; above >= 0; above--) {
         const found = /^\s*(?:(TYPE)\s+\w|END\s+TYPE\b|(?:END\s+)?(?:SUB|FUNCTION)\b)/i.exec(lines[above]);
         if (found) return found[1] !== undefined;

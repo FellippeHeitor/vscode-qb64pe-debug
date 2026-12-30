@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { registerAutoFormat } from './autoFormat.ts';
+import { registerChecker } from './checker.ts';
 import { registerEditorFeatures } from './editor.ts';
 import { QB64Session } from './session.ts';
 
@@ -12,6 +13,7 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
         ...registerEditorFeatures(TYPE),
         ...registerAutoFormat(),
+        ...registerChecker(),
         vscode.debug.registerDebugConfigurationProvider(TYPE, { resolveDebugConfiguration, resolveDebugConfigurationWithSubstitutedVariables }),
         vscode.debug.registerDebugConfigurationProvider(
             TYPE,

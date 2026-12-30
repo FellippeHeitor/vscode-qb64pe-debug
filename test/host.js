@@ -36,6 +36,7 @@ exports.run = async () => {
     };
 
     await autoFormat();
+    await navigation();
     await vscode.window.showTextDocument(document);
 
     const messages = [];
@@ -173,6 +174,61 @@ async function autoFormat() {
     await move(document.lineCount - 1);
     await type('dim Total as long\nTOTAL=4:?total\n');
     assert.deepEqual(lines().slice(-2), ['Dim Total As Long', 'Total = 4: Print Total']);
+    await document.save();
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    fs.rmSync(folder, { recursive: true });
+}
+
+/** Definitions, hover, outline, suggestions and the compiler's errors. */
+async function navigation() {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qb64pe-'));
+    const file = path.join(folder, 'main.bas');
+    const inner = path.join(folder, 'Inner.bi');
+    fs.writeFileSync(inner, 'Type Point\n    x As Long\nEnd Type\n');
+    fs.writeFileSync(file, "'$Include:'Inner.bi'\nDim p As Point, unused As Long\np.x = 1\nMove 2\n' Goes there.\nSub Move (n As Long)\nEnd Sub\n");
+    const document = await vscode.workspace.openTextDocument(file);
+    const editor = await vscode.window.showTextDocument(document);
+    const at = (command, line, column, ...more) =>
+        vscode.commands.executeCommand(`vscode.execute${command}Provider`, document.uri, new vscode.Position(line - 1, column), ...more);
+    const place = ([link]) => `${path.basename((link.targetUri ?? link.uri).fsPath)}:${(link.targetRange ?? link.range).start.line + 1}`;
+    assert.equal(place(await at('Definition', 4, 1)), 'main.bas:6');
+    assert.equal(place(await at('Definition', 3, 2)), 'Inner.bi:2');
+    assert.equal(place(await at('Definition', 1, 14)), 'Inner.bi:1');
+    const [hover] = await at('Hover', 4, 1);
+    assert.match(hover.contents[0].value, /Sub Move \(n As Long\)[^]*Goes/);
+    const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', document.uri);
+    assert.deepEqual(symbols.map(({ name, range }) => [name, range.start.line, range.end.line]), [['Move', 5, 6]]);
+    const members = await at('CompletionItem', 3, 2, '.');
+    assert.deepEqual(members.items.map(({ label }) => label), ['x']);
+
+    // errors go to their own file, and away once they're corrected
+    const problems = async (uri, count) => {
+        const found = () => vscode.languages.getDiagnostics(uri).filter(({ source }) => source === 'QB64pe');
+        for (let i = 0; i < 200 && found().length !== count; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+        return found().map(({ message, range }) => `${range.start.line + 1}: ${message}`);
+    };
+    // (n isn't used either)
+    const warnings = await problems(document.uri, 2);
+    assert.equal(warnings[0], '2: Unused variable: unused& LONG');
+    const included = await vscode.workspace.openTextDocument(inner);
+    const change = async (range, text) => {
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(included.uri, range, text);
+        await vscode.workspace.applyEdit(edit);
+        await included.save();
+    };
+    await change(new vscode.Range(3, 0, 3, 0), 'y = = 2\n');
+    assert.match((await problems(included.uri, 1))[0], /^4: /);
+    await change(new vscode.Range(3, 0, 4, 0), '');
+    assert.deepEqual(await problems(included.uri, 0), []);
+
+    // Enter ends the line, it doesn't take the suggestion
+    editor.selection = new vscode.Selection(3, 6, 3, 6);
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    for (const letter of '\nPrint i') await vscode.commands.executeCommand('type', { text: letter });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await vscode.commands.executeCommand('type', { text: '\n' });
+    assert.equal(document.lineAt(4).text, 'Print i');
     await document.save();
     await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     fs.rmSync(folder, { recursive: true });

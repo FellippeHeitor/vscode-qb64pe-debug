@@ -27,10 +27,44 @@ export interface CompileResult {
 let queue: Promise<unknown> = Promise.resolve();
 const symbolSupport = new Map<string, boolean>();
 
+/** The check that is running, which gives way to a build. */
+let checking: AbortController | undefined;
+
 export function compile(options: CompileOptions, signal: AbortSignal): Promise<CompileResult> {
+    checking?.abort();
     const result = queue.then(() => run(options, signal));
     queue = result.catch(() => undefined);
     return result;
+}
+
+/**
+ * What the compiler prints about a program without building it, or undefined if
+ * it was cancelled. Interrupted by a build, it starts again after it.
+ */
+export async function check(compiler: string, program: string, signal: AbortSignal): Promise<string | undefined> {
+    for (;;) {
+        const result = queue.then(async () => {
+            if (signal.aborted) return undefined;
+            const interrupt = new AbortController();
+            checking = interrupt;
+            const root = path.dirname(compiler);
+            // on macOS it still writes the script that opens the program, which doesn't exist
+            const script = path.join(root, `${path.parse(program).name}_start.command`);
+            const hadScript = fs.existsSync(script);
+            try {
+                const args = ['-m', '-q', '-w', '-z', program];
+                const { log } = await execute(compiler, args, root, AbortSignal.any([signal, interrupt.signal]));
+                return interrupt.signal.aborted ? 'interrupted' : { log };
+            } finally {
+                checking = undefined;
+                if (process.platform === 'darwin' && !hadScript) fs.rmSync(script, { force: true });
+            }
+        });
+        queue = result.catch(() => undefined);
+        const answer = await result;
+        if (signal.aborted || answer === undefined) return undefined;
+        if (answer !== 'interrupted') return answer.log;
+    }
 }
 
 async function run(options: CompileOptions, signal: AbortSignal): Promise<CompileResult> {
